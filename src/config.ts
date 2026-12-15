@@ -51,3 +51,31 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     conversationsDir: env.HARNESS_CONVERSATIONS_DIR?.trim() || "conversations",
   };
 }
+
+/**
+ * Ticket reader settings (ticket 12). Read separately from `loadConfig` so `describe` and the
+ * one-off reader script can use them without the relay key.
+ *
+ * - GEMINI_API_KEY (needed to read tickets): our own free-tier key. Never written to a file or log.
+ *   Without it, every ticket goes to a person.
+ * - HARNESS_READER_MODEL (optional): the model name. DEFAULT `gemini-3.8-flash`, the latest stable
+ *   Flash model on the Gemini API free tier (Google's models and pricing pages, Dec 2026).
+ * - HARNESS_READER_BUDGET_MS (optional, default 20000): the most time one reading may take, all
+ *   retries included. Well inside deliver's 60 s default deadline.
+ */
+export const DEFAULT_READER_MODEL = "gemini-3.8-flash";
+
+export interface ReaderSettings {
+  apiKey?: string;
+  model: string;
+  budgetMs: number;
+}
+
+export function readerSettings(env: NodeJS.ProcessEnv = process.env): ReaderSettings {
+  const budget = Number(env.HARNESS_READER_BUDGET_MS);
+  return {
+    apiKey: env.GEMINI_API_KEY?.trim() || undefined,
+    model: env.HARNESS_READER_MODEL?.trim() || DEFAULT_READER_MODEL,
+    budgetMs: Number.isFinite(budget) && budget > 0 ? budget : 20_000,
+  };
+}

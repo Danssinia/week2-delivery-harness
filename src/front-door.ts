@@ -5,6 +5,7 @@
  * (src/order-flow.ts), `deliver` from src/deliver.ts. An unknown tool gets an `error` reply.
  */
 import pkg from "../package.json" with { type: "json" };
+import { readerSettings } from "./config.js";
 
 export type ToolResult = { output: Record<string, unknown> } | { error: { code: string; message?: string } };
 
@@ -18,14 +19,14 @@ export interface DescribeOutput {
 
 /**
  * Guide: describe → contract_version ("1"), name, version (repo_url, harnesses, models).
- * DEFAULT: `models` is empty until the ticket reader's free model is chosen (ticket 12).
+ * `models` lists the ticket reader's free model (a setting: HARNESS_READER_MODEL, see config.ts).
  */
-export function describe(): DescribeOutput {
+export function describe(models: string[] = [readerSettings().model]): DescribeOutput {
   return {
     contract_version: "1",
     name: pkg.name,
     version: pkg.version,
-    models: [],
+    models,
   };
 }
 
