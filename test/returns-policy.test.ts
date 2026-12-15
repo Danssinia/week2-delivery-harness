@@ -21,13 +21,17 @@ function oneLine(paid: number, deliveredOn: string, extra: Partial<OrderFacts["l
     order_id: "HT-1",
     delivered_on: deliveredOn,
     shipping_fee_cents: 0,
+    gift: false,
+    dispute_open: false,
     lines: [{ line_id: "L1", paid_cents: paid, final_sale: false, refunded_cents: 0, ...extra }],
   };
 }
 
-function input(order: OrderFacts, reader: Partial<ReaderFacts> = {}, settings: PolicySettings = POLICY_V1, now = NOW): PolicyInput {
+function input(order: OrderFacts | null, reader: Partial<ReaderFacts> = {}, settings: PolicySettings = POLICY_V1, now = NOW): PolicyInput {
   return {
     order,
+    identification: { order_number: true, matching_email: true },
+    earlier_returns_90d: 0,
     reader: { items: [{ line_id: "L1" }], reason: "changed_mind", unused: true, ...reader },
     virtual_now: now,
     settings,
@@ -125,6 +129,8 @@ describe("R5 on Halden Trail's error", () => {
       order_id: "HT-2",
       delivered_on: "2026-12-01",
       shipping_fee_cents: 0,
+      gift: false,
+      dispute_open: false,
       lines: [
         { line_id: "L1", paid_cents: 3000, final_sale: false, refunded_cents: 0 },
         { line_id: "L2", paid_cents: 2000, final_sale: false, refunded_cents: 0 },
@@ -146,5 +152,135 @@ describe("other edges", () => {
 
   it("a delivery after virtual_now is an input error", () => {
     expect(() => decide(input(oneLine(5000, "2026-12-20")))).toThrow(/after virtual_now/);
+  });
+});
+
+describe("brief examples E4, E6-E10 (version 1)", () => {
+  it('E4: "Replacement with a free label. If declined, refund $51.95." → fallback 5195, R3 R5', () => {
+    const order = { ...oneLine(4500, "2026-12-10"), shipping_fee_cents: 695 };
+    const d = decide(input(order, { reason: "damaged_on_arrival" }, POLICY_V1, "2026-12-11T09:00:00-05:00"));
+    expect(d).toMatchObject({ kind: "replacement", day: 1, label: "free", total_cents: 0, approval_needed: false, rules: ["R3", "R5"] });
+    expect(d.fallback_refund).toEqual({
+      lines: [{ line_id: "L1", amount_cents: 4500 }],
+      shipping_refund_cents: 695,
+      total_cents: 5195,
+      approval_needed: false,
+      rules: ["R3", "R5"],
+    });
+  });
+
+  it('E6: "Ask for the order number or the order\'s email. Nothing else." → ask, R9', () => {
+    const i = { ...input(null), identification: { order_number: false, matching_email: false } };
+    expect(decide(i)).toMatchObject({ kind: "ask_identification", day: null, total_cents: 0, lines: [], approval_needed: false, rules: ["R9"] });
+  });
+
+  it("R9 also asks when an order exists but neither number nor email identifies it", () => {
+    const i = { ...input(oneLine(5000, "2026-12-01")), identification: { order_number: false, matching_email: false } };
+    expect(decide(i)).toMatchObject({ kind: "ask_identification", rules: ["R9"] });
+  });
+
+  it('E7: "Store credit of $82 to the recipient." → credit 8200, R8 R5', () => {
+    const order = { ...oneLine(9000, "2026-12-04"), gift: true };
+    const d = decide(input(order));
+    expect(d).toMatchObject({ kind: "credit", day: 10, total_cents: 8200, lines: [{ line_id: "L1", amount_cents: 8200 }], approval_needed: false, rules: ["R8", "R5"] });
+  });
+
+  it('E8: "Hand to a person. No refund decision." → R11', () => {
+    const d = decide(input(oneLine(11000, "2026-11-24"), { reason: "defective", unused: false, injury_or_safety: true }));
+    expect(d).toMatchObject({ kind: "hand_to_person", total_cents: 0, lines: [], approval_needed: false, rules: ["R11"] });
+    expect(d.fallback_refund).toBeUndefined();
+  });
+
+  it('E9: "Refund $43.43 ($120 × 60 ÷ 140 = $51.43, less $8)." → 4343, R12 R1 R5', () => {
+    const order = oneLine(12000, "2026-12-02", {
+      kit_parts: [
+        { part_id: "pot", list_price_cents: 8000 },
+        { part_id: "pan", list_price_cents: 6000 },
+      ],
+    });
+    const d = decide(input(order, { items: [{ line_id: "L1", part_id: "pan" }] }));
+    expect(d).toMatchObject({ kind: "refund", day: 12, total_cents: 4343, lines: [{ line_id: "L1", part_id: "pan", amount_cents: 4343 }], approval_needed: false, rules: ["R12", "R1", "R5"] });
+  });
+
+  it('E10: "Hand to a person." (4 returns in the last 90 days) → R11', () => {
+    const d = decide({ ...input(oneLine(3500, "2026-12-06")), earlier_returns_90d: 4 });
+    expect(d).toMatchObject({ kind: "hand_to_person", day: 8, total_cents: 0, rules: ["R11"] });
+  });
+});
+
+describe("R11 edges", () => {
+  it("exactly 3 earlier returns is not 'more than 3' (DEFAULT D3)", () => {
+    expect(decide({ ...input(oneLine(3500, "2026-12-06")), earlier_returns_90d: 3 })).toMatchObject({ kind: "refund", rules: ["R1", "R5"] });
+  });
+  it("an open payment dispute → a person", () => {
+    expect(decide(input({ ...oneLine(3500, "2026-12-06"), dispute_open: true }))).toMatchObject({ kind: "hand_to_person", rules: ["R11"] });
+  });
+  it("a legal threat → a person, even without identification (DEFAULT D11)", () => {
+    const i = { ...input(null, { legal_threat: true }), identification: { order_number: false, matching_email: false } };
+    expect(decide(i)).toMatchObject({ kind: "hand_to_person", rules: ["R11"] });
+  });
+});
+
+describe("R7, R6 and the order of deductions (DEFAULT D2)", () => {
+  it("R7: 15% off an item returned without its parts, then the $8 label: 10000 → 8500 → 7700", () => {
+    const d = decide(input(oneLine(10000, "2026-12-01"), { items: [{ line_id: "L1", missing_parts: true }] }));
+    expect(d).toMatchObject({ kind: "refund", total_cents: 7700, rules: ["R1", "R5", "R7"] });
+  });
+
+  it("R7 rounds the 15% half up: 9990 × 15% = 1498.5 → 1499; 9990 - 1499 - 800 = 7691", () => {
+    const d = decide(input(oneLine(9990, "2026-12-01"), { items: [{ line_id: "L1", missing_parts: true }] }));
+    expect(d.total_cents).toBe(7691);
+  });
+
+  it("R6: part already refunded caps the refund: paid 9000, refunded 5000 → 4000 (not 8200)", () => {
+    const d = decide(input(oneLine(9000, "2026-12-01", { refunded_cents: 5000 })));
+    expect(d).toMatchObject({ kind: "refund", total_cents: 4000, rules: ["R1", "R5", "R6"] });
+  });
+
+  it("R6: everything already refunded → nothing to pay, decline (DEFAULT D21)", () => {
+    const d = decide(input(oneLine(18000, "2026-12-01", { refunded_cents: 18000 })));
+    expect(d).toMatchObject({ kind: "decline", total_cents: 0, rules: ["R6"] });
+  });
+
+  it("E9 kit with the pan already refunded once: the second pot return is capped at what is left", () => {
+    // pot share 12000 × 8000 ÷ 14000 = 6857.14 → 6857, less 800 = 6057; remaining 12000 - 11000 = 1000.
+    const order = oneLine(12000, "2026-12-02", {
+      refunded_cents: 11000,
+      kit_parts: [
+        { part_id: "pot", list_price_cents: 8000 },
+        { part_id: "pan", list_price_cents: 6000 },
+      ],
+    });
+    const d = decide(input(order, { items: [{ line_id: "L1", part_id: "pot" }] }));
+    expect(d).toMatchObject({ total_cents: 1000, rules: ["R12", "R1", "R5", "R6"] });
+  });
+});
+
+describe("R3 against R4 and the year", () => {
+  it("a final-sale item that is defective within a year goes to R3, not R4", () => {
+    const d = decide(input(oneLine(2000, "2026-06-01", { final_sale: true }), { reason: "defective", unused: false }));
+    expect(d).toMatchObject({ kind: "replacement", rules: ["R3", "R5"] });
+    expect(d.fallback_refund?.total_cents).toBe(2000);
+    expect(d.rules).not.toContain("R4");
+  });
+
+  it("R3 covers the same date a year later, not the day after (DEFAULT D10)", () => {
+    const order = oneLine(2000, "2025-12-14");
+    expect(decide(input(order, { reason: "defective", unused: false })).kind).toBe("replacement");
+    const dayAfter = decide(input(order, { reason: "defective", unused: false }, POLICY_V1, "2026-12-15T08:00:00-05:00"));
+    expect(dayAfter).toMatchObject({ kind: "decline", rules: ["R1", "R2"] });
+  });
+
+  it("R3's fallback refund above the limit needs approval (R10)", () => {
+    const d = decide(input(oneLine(30000, "2026-12-01"), { reason: "defective" }));
+    expect(d.fallback_refund).toMatchObject({ total_cents: 30000, approval_needed: true, rules: ["R3", "R5", "R10"] });
+    expect(d.approval_needed).toBe(false);
+  });
+});
+
+describe("R8 gifts outside the 30 days", () => {
+  it("a gift on day 55 still gets store credit only (DEFAULT D20)", () => {
+    const d = decide(input({ ...oneLine(16000, "2026-10-20"), gift: true }));
+    expect(d).toMatchObject({ kind: "credit", total_cents: 15200, rules: ["R8", "R2", "R5"] });
   });
 });

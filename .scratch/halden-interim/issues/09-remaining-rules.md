@@ -6,15 +6,19 @@
 
 **Blocked by:** 08
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] **E4** → replacement with a free label; if out of stock, refund 5195 cents (item plus shipping); rules R3, R5.
-- [ ] **E6** → ask for the order number or email; nothing else; rule R9.
-- [ ] **E7** → store credit 8200; rules R8, R5.
-- [ ] **E8** → hand to a person, no refund decision; rule R11.
-- [ ] **E9** → refund 4343 (12000 × 6000 ÷ 14000 = 5143, less 800); rules R12, R1, R5.
-- [ ] **E10** → hand to a person; rule R11.
-- [ ] An R7 case (15% off one item) and an R6 cap case (part already refunded) pass.
-- [ ] A final-sale defective item within a year goes to R3, not R4.
+- [x] **E4** → replacement with a free label; if out of stock, refund 5195 cents (item plus shipping); rules R3, R5.
+- [x] **E6** → ask for the order number or email; nothing else; rule R9.
+- [x] **E7** → store credit 8200; rules R8, R5.
+- [x] **E8** → hand to a person, no refund decision; rule R11.
+- [x] **E9** → refund 4343 (12000 × 6000 ÷ 14000 = 5143, less 800); rules R12, R1, R5.
+- [x] **E10** → hand to a person; rule R11.
+- [x] An R7 case (15% off one item) and an R6 cap case (part already refunded) pass.
+- [x] A final-sale defective item within a year goes to R3, not R4.
 
 **How to test:** Unit tests at seam 2, one per example and edge case.
+
+## Comments
+
+Done in `src/returns-policy.ts`. Check order: R11 (injury/legal) → R9 → R11 (dispute, >3 returns) → R3 → R4 → unused → R8/R1/R2; amounts in D2 order (R12, R7, label fee, R6). E4 returns `replacement` with a `fallback_refund` of 5195. New DEFAULTs: D10 R3's year ends on the same date a year later; D11 injury/legal before R9, a missing order counts as unidentified; D17 shipping refund sits outside the R6 cap (E4 needs it); D19 R3's fallback has no R7 and no fee; D20 gift credit follows the R1/R2 windows; D21 nothing left after R6 → decline.
