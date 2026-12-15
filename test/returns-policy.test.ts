@@ -5,7 +5,10 @@
 import { describe, expect, it } from "vitest";
 import {
   POLICY_V1,
+  POLICY_V2,
   dayNumber,
+  inHolidayWindow,
+  policySettings,
   decide,
   divRoundHalfUp,
   type OrderFacts,
@@ -282,5 +285,85 @@ describe("R8 gifts outside the 30 days", () => {
   it("a gift on day 55 still gets store credit only (DEFAULT D20)", () => {
     const d = decide(input({ ...oneLine(16000, "2026-10-20"), gift: true }));
     expect(d).toMatchObject({ kind: "credit", total_cents: 15200, rules: ["R8", "R2", "R5"] });
+  });
+});
+
+describe("policy version 2 (the holiday change order)", () => {
+  it("version 1 stays available; the caller chooses", () => {
+    expect(policySettings(1)).toBe(POLICY_V1);
+    expect(policySettings(2)).toBe(POLICY_V2);
+    expect(POLICY_V2).toMatchObject({ approvalLimitCents: 15000, lateCreditBonusPct: 10, refundWindowDays: 30 });
+  });
+
+  it('E1-like after the change: "needs approval for its $172 refund" → 17200, approval, R1 R5 R10', () => {
+    const d = decide(input(oneLine(18000, "2026-12-01"), {}, POLICY_V2));
+    expect(d).toMatchObject({ kind: "refund", total_cents: 17200, approval_needed: true, rules: ["R1", "R5", "R10"], policy_version: 2 });
+  });
+
+  it('E3-like after the change: "$167.20 in store credit ($152 plus 10%) or an exchange" → 16720', () => {
+    const d = decide(input(oneLine(16000, "2026-10-20"), {}, POLICY_V2));
+    expect(d).toMatchObject({ kind: "credit_or_exchange", day: 55, total_cents: 16720, lines: [{ line_id: "L1", amount_cents: 16720 }] });
+    // R10 under the new $150 limit: the $167.20 credit, if chosen, waits for approval.
+    expect(d).toMatchObject({ approval_needed: true, rules: ["R2", "R5", "R10", "CO"] });
+  });
+
+  it("boots $160 delivered Nov 20, ticket Dec 30 (day 40): v1 → credit 15200, no approval", () => {
+    const d = decide(input(oneLine(16000, "2026-11-20"), {}, POLICY_V1, "2026-12-30T09:00:00-05:00"));
+    expect(d).toMatchObject({ kind: "credit_or_exchange", day: 40, total_cents: 15200, approval_needed: false, rules: ["R2", "R5"] });
+  });
+
+  it("boots $160 delivered Nov 20, ticket Dec 30 (day 40): v2 → refund 15200, approval needed", () => {
+    const d = decide(input(oneLine(16000, "2026-11-20"), {}, POLICY_V2, "2026-12-30T09:00:00-05:00"));
+    expect(d).toMatchObject({ kind: "refund", day: 40, total_cents: 15200, approval_needed: true, rules: ["R1", "R5", "R10", "CO"] });
+  });
+
+  it("a delivery outside the holiday dates keeps the 30-day window under version 2", () => {
+    // Delivered Nov 14 (one day before): day 31 on Dec 15 is late.
+    const d = decide(input(oneLine(5000, "2026-11-14"), {}, POLICY_V2, "2026-12-15T09:00:00-05:00"));
+    expect(d).toMatchObject({ kind: "credit_or_exchange", day: 31, total_cents: 4620, rules: ["R2", "R5", "CO"] });
+  });
+
+  it("holiday dates include both ends, Nov 15 and Dec 31 (DEFAULT D4)", () => {
+    expect(inHolidayWindow("2026-11-14", POLICY_V2.holidayWindow)).toBe(false);
+    expect(inHolidayWindow("2026-11-15", POLICY_V2.holidayWindow)).toBe(true);
+    expect(inHolidayWindow("2026-12-31", POLICY_V2.holidayWindow)).toBe(true);
+    expect(inHolidayWindow("2027-01-01", POLICY_V2.holidayWindow)).toBe(false);
+    expect(inHolidayWindow("2026-12-31", POLICY_V1.holidayWindow)).toBe(false);
+  });
+
+  it("holiday window: day 45 is a refund, day 46 is late credit with the bonus", () => {
+    const order = oneLine(5000, "2026-11-15");
+    expect(decide(input(order, {}, POLICY_V2, "2026-12-30T09:00:00-05:00"))).toMatchObject({ day: 45, kind: "refund", total_cents: 4200 });
+    expect(decide(input(order, {}, POLICY_V2, "2026-12-31T09:00:00-05:00"))).toMatchObject({ day: 46, kind: "credit_or_exchange", total_cents: 4620 });
+  });
+
+  it("the bonus comes after the R6 cap (DEFAULT D2): paid 9000, refunded 5000, day 40 → 4000 + 400", () => {
+    const d = decide(input(oneLine(9000, "2026-10-25", { refunded_cents: 5000 }), {}, POLICY_V2));
+    expect(d).toMatchObject({ kind: "credit_or_exchange", day: 50, total_cents: 4400, rules: ["R2", "R5", "R6", "CO"] });
+  });
+
+  it("$150 exactly needs no approval under version 2; $150.01 does", () => {
+    expect(decide(input(oneLine(15800, "2026-12-01"), {}, POLICY_V2))).toMatchObject({ total_cents: 15000, approval_needed: false });
+    expect(decide(input(oneLine(15801, "2026-12-01"), {}, POLICY_V2))).toMatchObject({ total_cents: 15001, approval_needed: true });
+  });
+
+  it("the other examples give the same results under version 2 (E2, E4-E10)", () => {
+    const both = (i: (s: PolicySettings) => PolicyInput) => {
+      const one = decide(i(POLICY_V1));
+      const two = decide(i(POLICY_V2));
+      expect({ ...two, policy_version: 1, defaults: one.defaults, reason: one.reason }).toEqual(one);
+    };
+    // E4, E5, E6, E7 (gift, day 10: not late, no bonus), E8, E9, E10.
+    both((s) => input({ ...oneLine(4500, "2026-12-10"), shipping_fee_cents: 695 }, { reason: "damaged_on_arrival" }, s, "2026-12-11T09:00:00-05:00"));
+    both((s) => input(oneLine(2000, "2026-12-09", { final_sale: true }), {}, s));
+    both((s) => ({ ...input(null, {}, s), identification: { order_number: false, matching_email: false } }));
+    both((s) => input({ ...oneLine(9000, "2026-12-04"), gift: true }, {}, s));
+    both((s) => input(oneLine(11000, "2026-11-24"), { injury_or_safety: true }, s));
+    both((s) =>
+      input(oneLine(12000, "2026-12-02", { kit_parts: [{ part_id: "pot", list_price_cents: 8000 }, { part_id: "pan", list_price_cents: 6000 }] }), { items: [{ line_id: "L1", part_id: "pan" }] }, s),
+    );
+    both((s) => ({ ...input(oneLine(3500, "2026-12-06"), {}, s), earlier_returns_90d: 4 }));
+    // E2 needs approval under both limits.
+    expect(decide(input(oneLine(42000, "2026-11-28"), {}, POLICY_V2))).toMatchObject({ total_cents: 41200, approval_needed: true, rules: ["R1", "R5", "R10"] });
   });
 });

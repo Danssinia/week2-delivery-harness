@@ -6,12 +6,16 @@
 
 **Blocked by:** 09
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] E1-like ticket under version 2 → refund 17200 with approval needed (above 15000); rules R1, R5, R10.
-- [ ] E3-like ticket under version 2 → offer 16720 credit ("$152 plus 10%") or an exchange.
-- [ ] Boots $160 delivered 20 November, ticket on 30 December (day 40): version 1 → credit 15200, no approval; version 2 → refund 15200, approval needed.
-- [ ] A ticket on a delivery outside the holiday dates keeps the 30-day window under version 2.
-- [ ] Write `docs/explain/3-returns-policy.md`: at most 15 lines, beginner English, ending with 3 sentences to say at standup.
+- [x] E1-like ticket under version 2 → refund 17200 with approval needed (above 15000); rules R1, R5, R10.
+- [x] E3-like ticket under version 2 → offer 16720 credit ("$152 plus 10%") or an exchange.
+- [x] Boots $160 delivered 20 November, ticket on 30 December (day 40): version 1 → credit 15200, no approval; version 2 → refund 15200, approval needed.
+- [x] A ticket on a delivery outside the holiday dates keeps the 30-day window under version 2.
+- [x] Write `docs/explain/3-returns-policy.md`: at most 15 lines, beginner English, ending with 3 sentences to say at standup.
 
 **How to test:** Unit tests at seam 2, same examples run under both versions.
+
+## Comments
+
+Done: `POLICY_V2`, `policySettings(version)` and `inHolidayWindow` in `src/returns-policy.ts`; explainer in `docs/explain/3-returns-policy.md`. Finding: under R10's new $150 limit, the E3-like $167.20 credit is above the limit, so the decision says `approval_needed: true` (rules R2, R5, R10, CO). The brief's sentence names only the offer, so ticket 15 must decide when to ask for approval (when the customer picks credit). New DEFAULT D22: "late" means after the order's own window (30 or 45); the bonus is per line, after the cap, items only; R10 checks the credit with its bonus. Rule id "CO" marks a decision the change order changed.

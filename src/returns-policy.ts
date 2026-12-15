@@ -30,9 +30,22 @@
  *   D19 R3's fallback refunds "the item in full": no R7 deduction and no label fee.
  *   D20 a gift's store credit follows the same windows as R1/R2 (credit to day 60, then none).
  *   D21 if the R6 cap leaves nothing to pay, decline citing R6.
+ *
+ * Version 2 (Rosa's change order): "Orders delivered from November 15 to December 31 get 45 days
+ * for a full refund; other orders keep 30. Store credit for late returns gets a 10% bonus on the
+ * credit amount, after the label fee. … the approval limit drops to $150. Everything else stays
+ * the same." Version 1 stays available; the caller chooses (spec: D5, by when the ticket opened).
+ *   D2  (continued) the bonus comes last, after the R6 cap: the brief's own example gives
+ *       "$167.20 in store credit ($152 plus 10%)" on $160 boots.
+ *   D4  the holiday dates include both ends, in any year (by the delivery date's month and day).
+ *   D22 "late returns" are those after the refund window that applies to the order (30, or 45 in
+ *       the holiday dates); the bonus is added per line, rounded half up, on items only (not on
+ *       any shipping refund), and R10 is checked on the credit with its bonus.
+ *   Rule "CO" in a decision means the change order changed it: the 45-day window or the bonus.
  */
 
-export type RuleId = "R1" | "R2" | "R3" | "R4" | "R5" | "R6" | "R7" | "R8" | "R9" | "R10" | "R11" | "R12";
+/** R1-R12 from the policy; "CO" is the change order (policy version 2's holiday window or credit bonus). */
+export type RuleId = "R1" | "R2" | "R3" | "R4" | "R5" | "R6" | "R7" | "R8" | "R9" | "R10" | "R11" | "R12" | "CO";
 export type PolicyVersion = 1 | 2;
 
 export interface PolicySettings {
@@ -52,6 +65,17 @@ export interface PolicySettings {
   /** R11: "more than 3 returns by the same customer in the last 90 days". */
   repeatReturnsMax: number;
   repeatReturnsDays: number;
+  /** Version 2: orders delivered in these dates (both ends included, D4) get a longer refund window. */
+  holidayWindow: HolidayWindow | null;
+  /** Version 2: "Store credit for late returns gets a 10% bonus on the credit amount, after the label fee." */
+  lateCreditBonusPct: number;
+}
+
+export interface HolidayWindow {
+  /** [month, day] of the first and last delivery date inside, both included. */
+  from: [number, number];
+  to: [number, number];
+  refundWindowDays: number;
 }
 
 /** Policy version 1: rules R1-R12 as written in the brief. */
@@ -65,7 +89,22 @@ export const POLICY_V1: Readonly<PolicySettings> = Object.freeze({
   approvalLimitCents: 25000,
   repeatReturnsMax: 3,
   repeatReturnsDays: 90,
+  holidayWindow: null,
+  lateCreditBonusPct: 0,
 });
+
+/** Policy version 2: version 1 plus the change order. */
+export const POLICY_V2: Readonly<PolicySettings> = Object.freeze({
+  ...POLICY_V1,
+  version: 2,
+  holidayWindow: Object.freeze({ from: [11, 15], to: [12, 31], refundWindowDays: 45 }) as HolidayWindow,
+  lateCreditBonusPct: 10,
+  approvalLimitCents: 15000,
+});
+
+export function policySettings(version: PolicyVersion): PolicySettings {
+  return version === 2 ? POLICY_V2 : POLICY_V1;
+}
 
 export const POLICY_DEFAULTS: Readonly<Record<string, string>> = Object.freeze({
   D1: "Round to the nearest cent, half up.",
@@ -83,6 +122,8 @@ export const POLICY_DEFAULTS: Readonly<Record<string, string>> = Object.freeze({
   D19: "R3's fallback refunds the item in full: no R7 deduction and no label fee.",
   D20: "A gift's store credit follows the R1/R2 windows: credit up to day 60, then no return.",
   D21: "If the R6 cap leaves nothing to pay, decline citing R6.",
+  D4: "Version 2's holiday dates (Nov 15 to Dec 31) include both ends, in any year.",
+  D22: "Version 2: late = after the order's refund window (30 or 45); the 10% bonus is added per line after the R6 cap, half up, on items only; R10 checks the credit with its bonus.",
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -230,6 +271,14 @@ export function dayNumber(deliveredOn: string, virtualNow: string): number {
   return parseDate(virtualNow, "virtual_now").serial - parseDate(deliveredOn, "delivered_on").serial;
 }
 
+/** Version 2: was it delivered inside the holiday dates (both ends included, D4)? */
+export function inHolidayWindow(deliveredOn: string, w: HolidayWindow | null): boolean {
+  if (!w) return false;
+  const { m, d } = parseDate(deliveredOn, "delivered_on");
+  const md = m * 100 + d;
+  return md >= w.from[0] * 100 + w.from[1] && md <= w.to[0] * 100 + w.to[1];
+}
+
 /** The last day number inside R3's cover: the same calendar date `years` later (D10; Feb 29 → Mar 1). */
 function defectCoverLastDay(deliveredOn: string, years: number): number {
   const { y, m, d, serial } = parseDate(deliveredOn, "delivered_on");
@@ -278,15 +327,17 @@ interface AmountOptions {
   shippingCents: number;
   approvalLimitCents: number;
   missingPartsPct: number;
+  /** Version 2's late-credit bonus, added last (D2, D22). 0 for none. */
+  bonusPct: number;
 }
 
 /**
  * The money for a set of returned lines, in the D2 order: R12 kit share, R7 15%, R5 label fee,
- * R6 cap. Returns the rules that changed an amount, in that order (R12, R7, R6), plus R10 if
+ * R6 cap, then version 2's credit bonus. Returns the rules that changed an amount, in that order (R12, R7, R6), plus R10 if
  * the total needs approval.
  */
-function computeMoney(returned: Returned[], o: AmountOptions): Money & { used: { R12: boolean; R7: boolean; R6: boolean } } {
-  const used = { R12: false, R7: false, R6: false };
+function computeMoney(returned: Returned[], o: AmountOptions): Money & { used: { R12: boolean; R7: boolean; R6: boolean; bonus: boolean } } {
+  const used = { R12: false, R7: false, R6: false, bonus: false };
   let feeLeft = o.labelFeeCents;
   const lines: LineAmount[] = returned.map(({ item, line }) => {
     // R12: "kit price × part list price ÷ the sum of the kit's list prices".
@@ -312,6 +363,11 @@ function computeMoney(returned: Returned[], o: AmountOptions): Money & { used: {
     if (amount > remaining) {
       amount = remaining;
       used.R6 = true;
+    }
+    // Version 2: the late-credit bonus, after the cap (D2: "$152 plus 10%" on $160 boots).
+    if (o.bonusPct > 0 && amount > 0) {
+      amount += percentOf(amount, o.bonusPct);
+      used.bonus = true;
     }
     const out: LineAmount = { line_id: line.line_id, amount_cents: amount };
     if (item.part_id !== undefined) out.part_id = item.part_id;
@@ -372,7 +428,7 @@ export function decide(input: PolicyInput): Decision {
   // R3: a defect within 1 year, worn or not, final sale or not → replacement first; refund in full if
   // out of stock or declined. Free label and the shipping refunded (R5).
   if (DEFECTS.has(reader.reason) && day <= defectCoverLastDay(order.delivered_on, settings.defectCoverYears)) {
-    const m = computeMoney(returned, { ...common, missingParts: false, labelFeeCents: 0, shippingCents: shipping });
+    const m = computeMoney(returned, { ...common, missingParts: false, labelFeeCents: 0, shippingCents: shipping, bonusPct: 0 });
     const pre: RuleId[] = m.used.R12 ? ["R12"] : [];
     const capped: RuleId[] = m.used.R6 ? ["R6"] : [];
     return {
@@ -406,7 +462,11 @@ export function decide(input: PolicyInput): Decision {
     return noMoney("decline", day, ["R1", "R2"], ["D15"], "Only unused items in original condition can be returned (R1, R2).");
   }
 
-  const late = day > settings.refundWindowDays;
+  // Version 2: 45 days for orders delivered in the holiday dates; others keep 30.
+  const holiday = inHolidayWindow(order.delivered_on, settings.holidayWindow);
+  const refundWindow = holiday && settings.holidayWindow ? settings.holidayWindow.refundWindowDays : settings.refundWindowDays;
+  const late = day > refundWindow;
+  const holidayExtended = !late && day > settings.refundWindowDays;
   if (day > settings.lateWindowDays) {
     return noMoney("decline", day, ["R2"], [], `Day ${day} is after day ${settings.lateWindowDays}; no return (R2).`);
   }
@@ -427,12 +487,15 @@ export function decide(input: PolicyInput): Decision {
     mainRules = ["R2"];
   }
   if (haldenError) defaults.push("D17");
+  if (settings.holidayWindow) defaults.push("D4");
+  if (settings.lateCreditBonusPct > 0 && late) defaults.push("D22");
 
   const m = computeMoney(returned, {
     ...common,
     missingParts: true,
     labelFeeCents: haldenError ? 0 : settings.labelFeeCents,
     shippingCents: shipping,
+    bonusPct: late ? settings.lateCreditBonusPct : 0,
   });
   if (m.total_cents === 0) {
     return noMoney("decline", day, ["R6"], [...defaults, "D21"], "Everything paid for these items has already been refunded (R6).");
@@ -445,14 +508,15 @@ export function decide(input: PolicyInput): Decision {
     ...(m.used.R7 ? (["R7"] as const) : []),
     ...(m.used.R6 ? (["R6"] as const) : []),
     ...m.rules,
+    ...(holidayExtended || m.used.bonus ? (["CO"] as const) : []),
   ];
 
   const reason =
     kind === "refund"
-      ? `Day ${day}: full refund within ${settings.refundWindowDays} days (R1).`
+      ? `Day ${day}: full refund within ${refundWindow} days (R1${holidayExtended ? ", holiday change order" : ""}).`
       : kind === "credit"
         ? `Day ${day}: a gift recipient gets store credit only (R8).`
-        : `Day ${day}: store credit or an exchange, not a refund (R2).`;
+        : `Day ${day}: store credit or an exchange, not a refund (R2${m.used.bonus ? `, plus the ${settings.lateCreditBonusPct}% holiday credit bonus` : ""}).`;
 
   return {
     kind,
