@@ -310,9 +310,28 @@ Each kind of repeat has its own check:
 
 **Open questions:**
 - **The build-phase limit:** neither the brief nor the guide gives a number. The only value is `world.expires_at` in each order. Read it at run time, and ask the tutor.
-- **`probe` items:** the guide lists `probe` as a kind but doesn't describe it or its reply. Log the first one seen in Check contract and ask the tutor.
-- **Inbox item fields:** the guide names `message_id`, the kind and `sent_wall_ms`, but doesn't give the full shape of an item (for example whether a `call` item carries the webhook-id the tutor mentioned). Log real items during Check contract before relying on any other field.
-- **The signature rule over the relay:** Check contract "tests … the signature", but "Nothing is signed over the relay". Check how that rule is scored for a relay endpoint.
+- **`probe` items:** still unknown from the logs: Check health and Check contract sent **no** `probe` item (16 items: 10 `health`, 6 `call`). The relay's own tool description (ticket 01 notes) says a probe carries `request` and expects output `{status, body}`; our `{}` reply is untested. Ask the tutor.
+- **Webhook items:** still unknown: none were sent in Check contract. Expected shape (relay tool description, ticket 01): `type`, `webhook_id`, `body`; output `{}`.
+- **The signature rule over the relay:** answered. Check contract passed "9 of 9 rules"; over the relay the 2 signature rules do not apply (11 rules − 2 = 9).
+
+**Real inbox item shapes (answered, ticket 05, from `logs/relay-items.jsonl`, 2026-12-15):**
+- Every item, `health` and `call` alike, has exactly these fields: `message_id`, `run_id`, `kind`, `sent_at`, `deadline`, `deadline_ms`, `delivery`, `tool`, `args`. There is **no `sent_wall_ms`** (the guide's name); the send time is `sent_at` (ISO) and the due time is `deadline_ms` (epoch ms), which the harness uses.
+- `run_id` on the item was `null` even for calls; the run id is inside `args.run_id` for `submit_order`.
+- A `health` item is `{"kind":"health","tool":"describe","args":{}, …}`, with a 5 s deadline.
+- A `call` item names the front door tool in `tool` and its input in `args`. Deadlines seen (`deadline_ms` − `sent_at`): `submit_order` 10 s, `order_status` 5 s, `deliver` 60 s, as in the guide's table.
+- Check contract's `submit_order`: `args` = `order_id` "check-order_id", `run_id`, `kind` "new_product", `client_name`, `request_text`, `virtual_now` "2026-01-05T08:00:00+00:00", and `world` = {`mcp_url` "check-mcp_url", `factory_token`, `app_token`, `expires_at`}. The synthetic world has **no** `webhook_secret`, `inbound_url` or `inbound_secret`, and its `expires_at` equals `virtual_now`, so it is not a real time limit.
+- Check contract's `deliver`: `args` = `product_id` "check-order_id", `request_id` "check-request_id", `kind` "check-kind", `virtual_now`, `payload` {}. Our answer was `rejected` (unknown kind, DEFAULT), and the rule still passed.
+- The change order: `submit_order` with `kind` "change", `order_id` "check-order_id-change", `product_id` "check-order_id".
+
+**Retries (answered, ticket 05):**
+- **Does a retried call keep its `message_id`?** No. The retried `submit_order` (`msg_F03snMe7…` → `msg_VIoOncsh…`) and the retried `deliver` (`msg_4YqTfBWy…` → `msg_j3hDg-ot…`) each came as a **new** `message_id` with identical `args`. All 16 `message_id`s in the log are different. So retries are caught by `order_id` / `request_id` (logged `order_repeat`, `delivery_repeat`), not by `message_id`.
+- **Does a call item carry the tutor's webhook-id?** No. No item has a `webhook_id` or headers field; `delivery` was always 1. Dedupe on `order_id` and `request_id` is the only option, and it worked.
+- **The `duplicate_message` rule:** passed, but no `message_id` was repeated in our log, so which item tested it is still unknown.
+
+**Other facts from the logs (ticket 05):**
+- Every relay reply in the passing Check contract run came back `accepted`, with time to spare (describe ≥ 4.2 s left of 5 s; submit_order ≥ 9.3 s of 10 s; deliver ≥ 59.6 s of 60 s). Handling took 5–20 ms; the rest is relay time.
+- Some acks answered `acked: false`. Each time the ack reached the relay at about the same moment as, or after, our reply (the ack is not waited for), and the reply was still `accepted`. Harmless.
+- **Risk:** earlier Check health presses the same day had 5 `describe` replies `expired` (3–8 s late), as late as 19:02. The passes at 19:03 and 19:05 were in time. The slow relay (3–17 s per request) is the cause; watch health before each run.
 - **For the tutor:** which Sim Hours run should the later harness-built Halden Trail release belong to?
 - **Does the Halden Trail assignment require a transport?** Brief: "An assignment can require one transport." The guide doesn't say Halden Trail does. Check the assignment page.
 - **The payload's `order_id` vs R9:** a `ticket.created` payload carries an `order_id`, but R9 is about the customer giving an order number or a matching email. **DEFAULT:** identification is decided from the ticket text and the email (as E6 expects "Ask for the order number or the order's email"); the payload's `order_id` is used only to cross-check. Confirm with Ivy in discovery and in a practice run.
