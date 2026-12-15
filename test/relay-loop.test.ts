@@ -15,7 +15,7 @@ afterEach(async () => {
 function start(opts: { wrap?: (h: ItemHandler) => ItemHandler; relay?: FakeRelay } = {}) {
   const relay = opts.relay ?? new FakeRelay();
   const log = memoryLogger();
-  const base = createItemHandler(createFrontDoor());
+  const base = createItemHandler(createFrontDoor(), log.logger);
   const recording: ItemHandler = async (item) => {
     relay.events.push({ type: "handle", messageId: item.messageId });
     return base(item);
@@ -56,12 +56,27 @@ group("relay loop", () => {
 
     expect(relay.replies.get("m-health")).toEqual(describeOutput);
     expect(relay.replies.get("m-describe")).toEqual(describeOutput);
-    expect(relay.replies.get("m-probe")).toEqual({ output: {} });
+    expect(relay.replies.get("m-probe")).toEqual({ output: { status: 200, body: "OK" } });
 
     for (const id of ["m-health", "m-describe", "m-probe"]) {
       const order = relay.events.filter((e) => e.messageId === id).map((e) => e.type);
       expect(order).toEqual(["ack", "handle", "reply"]);
     }
+  });
+
+  it("answers a probe with {status, body} and logs the full probe item", async () => {
+    const { relay, log } = start();
+    const probe = {
+      message_id: "m-probe-full",
+      run_id: "run-1",
+      kind: "probe",
+      request: { method: "GET", path: "/health", headers: { accept: "application/json" } },
+      deadline_ms: now() + 5_000,
+    };
+    relay.push(probe);
+    await relay.waitForReplies(["m-probe-full"]);
+    expect(relay.replies.get("m-probe-full")).toEqual({ output: { status: 200, body: "OK" } });
+    expect(log.events).toContainEqual({ event: "probe_received", message_id: "m-probe-full", item: probe });
   });
 
   it("answers health and describe well within 5 s of sent_wall_ms", async () => {

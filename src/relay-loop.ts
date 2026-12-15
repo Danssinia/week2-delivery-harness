@@ -30,7 +30,7 @@ const MAX_OUTPUT_BYTES = 64 * 1024;
 export type ItemHandler = (item: InboxItem) => Promise<ToolResult>;
 
 /** Hands an item to its handler by kind. */
-export function createItemHandler(frontDoor: FrontDoor): ItemHandler {
+export function createItemHandler(frontDoor: FrontDoor, logger?: Logger): ItemHandler {
   return async (item) => {
     switch (item.kind) {
       case "health":
@@ -41,8 +41,11 @@ export function createItemHandler(frontDoor: FrontDoor): ItemHandler {
           deadlineWallMs: item.deadlineWallMs,
         });
       case "probe":
-        // DEFAULT: the guide does not describe probe; reply at once with an empty output.
-        return { output: {} };
+        // Relay tool description: a probe item carries `request`, and endpoint_reply takes "a
+        // probe's {status, body}". DEFAULT: the types are not given, so answer like an HTTP 200
+        // with a text body. The full item is logged, to learn the real request shape.
+        logger?.event("probe_received", { message_id: item.messageId, item: item.raw });
+        return { output: { status: 200, body: "OK" } };
       case "webhook":
         // Webhook handling arrives with the refund desk (ticket 16).
         return { error: { code: "not_implemented", message: "webhook handling is not built yet" } };

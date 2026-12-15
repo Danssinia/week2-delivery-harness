@@ -35,7 +35,7 @@ async function main() {
   const loop = new RelayLoop({
     relay,
     logger,
-    handle: rememberReplies(createItemHandler(createFrontDoor({ ...orders.tools, deliver })), memory, logger),
+    handle: rememberReplies(createItemHandler(createFrontDoor({ ...orders.tools, deliver }), logger), memory, logger),
   });
   loop.start();
 

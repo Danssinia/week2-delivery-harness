@@ -167,7 +167,7 @@ Per ADR 0002 there is no product repository for the interim: "Answering directly
      - `call` → the front door tool named in the item;
      - `health` → the `describe` answer;
      - `webhook` → the refund desk's webhook handler;
-     - `probe` → see Further Notes. **DEFAULT:** reply at once with an empty output.
+     - `probe` → reply `{status, body}` (relay tool description: "a probe's {status, body}"). **DEFAULT:** `{status: 200, body: "OK"}`; the full probe item is logged (`probe_received`).
    - Answers with `endpoint_reply`. A reply status of `duplicate` or `expired` is logged, not retried.
    - Records each `message_id`, so a re-offered item (same `message_id`) isn't handled twice.
    - Respects "600 polls/min and 600 replies/min" and replies of at most "64 KiB".
@@ -310,7 +310,7 @@ Each kind of repeat has its own check:
 
 **Open questions:**
 - **The build-phase limit:** neither the brief nor the guide gives a number. The only value is `world.expires_at` in each order. Read it at run time, and ask the tutor.
-- **`probe` items:** still unknown from the logs: Check health and Check contract sent **no** `probe` item (16 items: 10 `health`, 6 `call`). The relay's own tool description (ticket 01 notes) says a probe carries `request` and expects output `{status, body}`; our `{}` reply is untested. Ask the tutor.
+- **`probe` items:** still unknown from the logs: Check health and Check contract sent **no** `probe` item (16 items: 10 `health`, 6 `call`). The relay's tool descriptions say: `endpoint_inbox_next` items carry "request (probe)", and `endpoint_reply` takes "output (a JSON object: the tool's output, a probe's {status, body}, or {} for a webhook)". The types are not given, so we reply `{status: 200, body: "OK"}` (**DEFAULT**) and log the full item as `probe_received`. The relay's server instructions also say: "The same message_id may come again: answer it once."
 - **Webhook items:** still unknown: none were sent in Check contract. Expected shape (relay tool description, ticket 01): `type`, `webhook_id`, `body`; output `{}`.
 - **The signature rule over the relay:** answered. Check contract passed "9 of 9 rules"; over the relay the 2 signature rules do not apply (11 rules − 2 = 9).
 
