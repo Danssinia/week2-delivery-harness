@@ -13,3 +13,8 @@
 - [ ] The pending approval is stored.
 
 **How to test:** Seam 1 with E2. Check the fake team chat received exactly one request with the right channel name.
+
+## Comments
+
+- Decided after ticket 10 (E3-like under policy v2): the policy marks the $167.20 credit `approval_needed` (above $150, R10), but **no approval is requested at the offer**. The app replies with the offer (credit 16720 or an exchange), sets the ticket `waiting_on_customer` and moves no money. Approval is requested only when the customer actually chooses the credit (a later delivery); then the same flow as E2 runs for the credit amount. Rule: for `credit_or_exchange` decisions, `approval_needed` is acted on at the customer's choice, never at the offer.
+- [ ] Test: E3-like under v2 → offer reply, `waiting_on_customer`, zero `teamchat_request_approval` calls, zero money calls.

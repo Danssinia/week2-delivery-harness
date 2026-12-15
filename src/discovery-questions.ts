@@ -10,7 +10,7 @@
 export type PersonId = "rosa" | "tomas" | "ivy" | "sam";
 
 export interface DiscoveryPoint {
-  /** D1-D8 from docs/PLAN.md, or C-<person>/X-<topic> for a confirming question. */
+  /** D1-D8 from docs/PLAN.md, D9+ from POLICY_DEFAULTS in src/returns-policy.ts, or C-<person>/X-<topic>. */
   id: string;
   topic: string;
   /** Our default for this point, in force until an answer changes it (ticket 11). */
@@ -62,6 +62,16 @@ export const DISCOVERY_POINTS: DiscoveryPoint[] = [
     id: "X-label-lines",
     topic: "Label fee on a multi-item return",
     default: "One ticket is one return: the $8 label fee is taken once, from the first refunded or credited line.",
+  },
+  {
+    id: "D16",
+    topic: "R10: approval limit per transaction or per return total",
+    default: "The approval limit is checked against the whole return's total (items plus any shipping refunded).",
+  },
+  {
+    id: "D18",
+    topic: "A return mixing final-sale and normal items",
+    default: "A return that mixes final-sale and normal items (not defective) goes to a person.",
   },
   {
     id: "C-ivy",
@@ -164,6 +174,12 @@ export const DISCOVERY_QUESTIONS: DiscoveryQuestion[] = [
       "Tomás, when one ticket returns several items from an order, is the $8 label fee taken once for the whole return or once per item? Our default: once per ticket, from the first refunded or credited item.",
   },
   {
+    point: "D16",
+    person: "tomas",
+    question:
+      "Tomás, about R10's \"any single refund or credit above $250\": is the limit checked per single refund or credit transaction (one per item), or on the whole return's total when a ticket returns several items? Our default: on the whole return's total, including any shipping refunded.",
+  },
+  {
     point: "C-ivy",
     person: "ivy",
     question:
@@ -186,6 +202,12 @@ export const DISCOVERY_QUESTIONS: DiscoveryQuestion[] = [
     person: "ivy",
     question:
       "Ivy, for a defective item (R3): should we send a replacement and a free return label straight away and mark the ticket solved, refunding in full only if the replacement is out of stock? Or should we ask the customer first whether they want a replacement?",
+  },
+  {
+    point: "D18",
+    person: "ivy",
+    question:
+      "Ivy, what should happen to a return that mixes final-sale items (R4) with normal items, none of them defective? Refund the normal items and decline the final-sale ones, or something else? Our default: hand the whole ticket to a person.",
   },
   {
     point: "D8",

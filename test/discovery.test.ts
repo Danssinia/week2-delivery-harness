@@ -85,13 +85,15 @@ group("the question script", () => {
     expect(DISCOVERY_QUESTIONS.length).toBeLessThan(30);
   });
 
-  it("asks our DEFAULT questions: rounding, rejected approvals (Tomás and Rosa), holiday date ends, R11 counting, 503 retries", () => {
+  it("asks our DEFAULT questions: rounding, rejected approvals (Tomás and Rosa), holiday date ends, R11 counting, 503 retries, approval limit basis (D16), mixed final-sale returns (D18)", () => {
     const asked = (point: string) => DISCOVERY_QUESTIONS.filter((q) => q.point === point).map((q) => q.person);
     expect(asked("D1")).toEqual(["tomas"]);
     expect(asked("D7").sort()).toEqual(["rosa", "tomas"]);
     expect(asked("D4")).toEqual(["rosa"]);
     expect(asked("D3")).toEqual(["rosa"]);
     expect(asked("D8")).toEqual(["sam"]);
+    expect(asked("D16")).toEqual(["tomas"]);
+    expect(asked("D18")).toEqual(["ivy"]);
   });
 });
 

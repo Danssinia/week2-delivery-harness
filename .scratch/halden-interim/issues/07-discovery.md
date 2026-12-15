@@ -28,3 +28,4 @@
 - Not done here: reading whether an answer confirms or changes the default. An *answered* point keeps its default in force until ticket 11.
 - The shapes of `view.people` and the `ask_person` result are guesses (`people[].id`, `answer`/`reply`/`text`); read leniently. Check them in the factory-contract-check log.
 - Explainer: `docs/explain/2-order-and-discovery.md`.
+- Added after ticket 10: two more fixed questions (20 in all), each a marked **DEFAULT** until answered. D16 (to tomas): is the approval limit checked per single refund/credit transaction or on the whole return total? Default: the return total. D18 (to ivy): what happens to a return mixing final-sale and normal items? Default: hand it to a person.
