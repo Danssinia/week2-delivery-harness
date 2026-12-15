@@ -8,12 +8,15 @@
  * - HARNESS_LOG_DIR (optional, default `logs`): where the raw item log is written.
  * - HARNESS_DB_PATH (optional, default `data/harness.sqlite`): the memory file. DEFAULT: our own
  *   name and place; `*.sqlite` is in .gitignore.
+ * - HARNESS_CONVERSATIONS_DIR (optional, default `conversations`): the discovery Q&A logs and
+ *   mold decisions (kept for Final 3's `conversations/`).
  */
 export interface Config {
   relayKey: string;
   relayUrl: URL;
   logDir: string;
   dbPath: string;
+  conversationsDir: string;
 }
 
 export class ConfigError extends Error {}
@@ -45,5 +48,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     relayUrl,
     logDir: env.HARNESS_LOG_DIR?.trim() || "logs",
     dbPath: env.HARNESS_DB_PATH?.trim() || "data/harness.sqlite",
+    conversationsDir: env.HARNESS_CONVERSATIONS_DIR?.trim() || "conversations",
   };
 }

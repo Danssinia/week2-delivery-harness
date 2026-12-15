@@ -5,6 +5,7 @@
 import { ConfigError, loadConfig } from "./config.js";
 import { createBuildJob } from "./build-job.js";
 import { createDeliver } from "./deliver.js";
+import { createDiscovery } from "./discovery.js";
 import { createFrontDoor } from "./front-door.js";
 import { fileLogger } from "./log.js";
 import { openMemory } from "./memory.js";
@@ -28,7 +29,8 @@ async function main() {
   const logger = fileLogger(config.logDir);
   const memory = openMemory(config.dbPath);
   logger.event("memory_opened", { path: config.dbPath });
-  const buildJob = createBuildJob({ memory, logger, connect: connectWorld });
+  const discover = createDiscovery({ memory, logger, conversationsDir: config.conversationsDir });
+  const buildJob = createBuildJob({ memory, logger, connect: connectWorld, discover });
   const orders = createOrderFlow({ memory, logger, buildJob, connect: connectWorld });
   const deliver = createDeliver({ memory, logger });
   const relay = new ReconnectingRelay(

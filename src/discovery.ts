@@ -1,0 +1,240 @@
+/**
+ * Discovery (spec, Modules 4; ticket 07): before mark_build_complete, ask rosa, tomas, ivy and
+ * sam the fixed questions with `ask_person`, save every question and answer, and write the mold's
+ * decisions with each unanswered point marked DEFAULT.
+ *
+ * - Questions go out one at a time, in the script's order (src/discovery-questions.ts).
+ * - Budget: brief "Up to 60 questions per order". DEFAULT: we stop at 40, well under it.
+ * - Time: DEFAULT: no new question with less than 120 s left before world.expires_at, so there is
+ *   still time for the policy pages and mark_build_complete.
+ * - `view`'s suggested_questions are logged. DEFAULT: they are also asked, after our own list,
+ *   while under the budget (spec: "may be asked if under budget").
+ * - A planned person missing from view's people list is not asked; their points keep the DEFAULT.
+ * - Files (conversations/, kept for Final 3's `conversations/`):
+ *     <order_id>.jsonl     one line per question: person, question, answer, times, outcome
+ *     <order_id>-mold.md   the decisions: each point with its default, the answers, and a status:
+ *                          "DEFAULT" (nobody gave a usable answer) or "answered" (to review, ticket 11)
+ *   An answer is not yet read for whether it confirms or changes the default: ticket 11 does that.
+ *   Until then every default stays in force.
+ */
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Discover } from "./build-job.js";
+import { DISCOVERY_POINTS, DISCOVERY_QUESTIONS, type DiscoveryPoint, type DiscoveryQuestion } from "./discovery-questions.js";
+import type { Logger } from "./log.js";
+import type { Memory } from "./memory.js";
+
+/** Brief: "Up to 60 questions per order." DEFAULT: our own cap, well under it. */
+export const MAX_QUESTIONS = 40;
+/** DEFAULT: no new question with less than this left before world.expires_at. */
+export const QUESTION_RESERVE_MS = 120_000;
+/** ask_person: "question (up to 500 characters)". */
+export const MAX_QUESTION_CHARS = 500;
+/** DEFAULT: one ask_person may take up to 60 s (people are simulated and can be slow). */
+export const ASK_BUDGET_MS = 60_000;
+
+export type QaOutcome = "answered" | "no_answer" | "error";
+
+export interface QaRecord {
+  n: number;
+  order_id: string;
+  person: string;
+  point: string;
+  source: "script" | "suggested";
+  question: string;
+  answer: string | null;
+  outcome: QaOutcome;
+  error?: string;
+  asked_at: string;
+  answered_at: string;
+  ms: number;
+}
+
+export interface PointResult extends DiscoveryPoint {
+  status: "answered" | "DEFAULT";
+  answers: Array<{ person: string; answer: string }>;
+}
+
+export interface DiscoveryResult {
+  order_id: string;
+  asked: number;
+  stopped_early: string | null;
+  points: PointResult[];
+}
+
+/**
+ * Is this a usable answer? DEFAULT heuristic: not empty, and not a plain "don't know" or a
+ * pointer to someone else.
+ */
+export function isUsableAnswer(answer: string | null | undefined): answer is string {
+  if (!answer) return false;
+  const a = answer.trim();
+  if (a.length < 3) return false;
+  return !/^(i (really )?(don'?t|do not) know|not sure|no idea|i can'?t say|no comment|you('d| would)? (have|need) to ask|ask (rosa|tom[aá]s|ivy|sam))\b/i.test(a);
+}
+
+/** ask_person's answer, wherever it is in the result (the shape is not documented). */
+function answerText(result: Record<string, unknown>): string | null {
+  for (const k of ["answer", "reply", "text", "response", "content", "message"]) {
+    if (typeof result[k] === "string") return result[k] as string;
+  }
+  if (typeof result.value === "string") return result.value;
+  return null;
+}
+
+interface Person {
+  id: string;
+  suggested: string[];
+}
+
+/** view's people: [{id, display_name, role, suggested_questions}] (guide). */
+function peopleFrom(view: Record<string, unknown>): Person[] | undefined {
+  const list = view.people ?? view.personas;
+  if (!Array.isArray(list)) return undefined;
+  return list
+    .filter((p): p is Record<string, unknown> => typeof p === "object" && p !== null)
+    .map((p) => ({
+      id: String(p.id ?? p.persona_id ?? ""),
+      suggested: Array.isArray(p.suggested_questions) ? p.suggested_questions.filter((q): q is string => typeof q === "string") : [],
+    }))
+    .filter((p) => p.id);
+}
+
+export function renderMold(
+  order: { order_id: string; client_name: string; request_text: string },
+  result: DiscoveryResult,
+  view: Record<string, unknown>,
+): string {
+  const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+  const lines = [
+    `# Mold decisions: ${order.client_name} (order ${order.order_id})`,
+    "",
+    `Request: "${cell(order.request_text)}"`,
+    "",
+    `Questions asked: ${result.asked}${result.stopped_early ? ` (stopped early: ${result.stopped_early})` : ""}.`,
+    "Status **DEFAULT** means nobody gave a usable answer, so our own default stands and is marked as one.",
+    "Status *answered* means the answers below must still be read against the default (ticket 11); until then the default is in force.",
+    "",
+    "| Point | Topic | Our default | Status | Answers |",
+    "|---|---|---|---|---|",
+  ];
+  for (const p of result.points) {
+    const answers = p.answers.map((a) => `${a.person}: "${cell(a.answer)}"`).join("<br>") || "—";
+    lines.push(`| ${p.id} | ${cell(p.topic)} | ${cell(p.default)} | ${p.status === "DEFAULT" ? "**DEFAULT**" : "*answered*"} | ${answers} |`);
+  }
+  const people = peopleFrom(view);
+  if (people) lines.push("", `People in view: ${people.map((p) => p.id).join(", ")}.`);
+  return lines.join("\n") + "\n";
+}
+
+export interface DiscoveryOptions {
+  memory: Memory;
+  logger: Logger;
+  conversationsDir: string;
+  questions?: DiscoveryQuestion[];
+  points?: DiscoveryPoint[];
+  maxQuestions?: number;
+  askSuggested?: boolean;
+}
+
+export function createDiscovery(opts: DiscoveryOptions): Discover {
+  const { memory, logger } = opts;
+  const script = opts.questions ?? DISCOVERY_QUESTIONS;
+  const points = opts.points ?? DISCOVERY_POINTS;
+  const max = Math.min(opts.maxQuestions ?? MAX_QUESTIONS, 60);
+
+  return async ({ order, world, view, clock }) => {
+    const ids = { order_id: order.order_id };
+    mkdirSync(opts.conversationsDir, { recursive: true });
+    const safeId = order.order_id.replace(/[^A-Za-z0-9_.-]/g, "_");
+    const logFile = join(opts.conversationsDir, `${safeId}.jsonl`);
+    const moldFile = join(opts.conversationsDir, `${safeId}-mold.md`);
+
+    const people = peopleFrom(view);
+    const suggested = (people ?? []).flatMap((p) => p.suggested.map((q) => ({ person: p.id, question: q })));
+    logger.event("discovery_people", { ...ids, people: people?.map((p) => p.id) ?? null, suggested_questions: suggested });
+
+    const known = people ? new Set(people.map((p) => p.id)) : undefined;
+    const queue: Array<{ point: string; person: string; question: string; source: QaRecord["source"] }> = [];
+    for (const q of script) {
+      if (known && !known.has(q.person)) {
+        logger.event("discovery_person_missing", { ...ids, person: q.person, point: q.point });
+        continue;
+      }
+      queue.push({ ...q, source: "script" });
+    }
+    if (opts.askSuggested ?? true) {
+      const planned = new Set(queue.map((q) => q.question.trim().toLowerCase()));
+      for (const s of suggested) {
+        if (!planned.has(s.question.trim().toLowerCase())) queue.push({ point: "suggested", person: s.person, question: s.question, source: "suggested" });
+      }
+    }
+
+    const records: QaRecord[] = [];
+    let stoppedEarly: string | null = null;
+    for (const q of queue) {
+      if (records.length >= max) {
+        stoppedEarly = `question budget of ${max} reached`;
+        break;
+      }
+      const left = clock.leftMs();
+      if (left !== undefined && left < QUESTION_RESERVE_MS) {
+        stoppedEarly = `less than ${QUESTION_RESERVE_MS / 1000} s left before world.expires_at`;
+        break;
+      }
+      const question = q.question.slice(0, MAX_QUESTION_CHARS);
+      const askedAt = new Date();
+      let answer: string | null = null;
+      let outcome: QaOutcome;
+      let error: string | undefined;
+      try {
+        const r = await world.call("ask_person", { persona_id: q.person, question }, { budgetMs: ASK_BUDGET_MS });
+        answer = answerText(r);
+        outcome = isUsableAnswer(answer) ? "answered" : "no_answer";
+      } catch (err) {
+        outcome = "error";
+        error = String(err).slice(0, 300);
+      }
+      const rec: QaRecord = {
+        n: records.length + 1,
+        order_id: order.order_id,
+        person: q.person,
+        point: q.point,
+        source: q.source,
+        question,
+        answer,
+        outcome,
+        ...(error ? { error } : {}),
+        asked_at: askedAt.toISOString(),
+        answered_at: new Date().toISOString(),
+        ms: Date.now() - askedAt.getTime(),
+      };
+      records.push(rec);
+      appendFileSync(logFile, JSON.stringify(rec) + "\n"); // saved as we go: a crash keeps what was asked
+      logger.event("discovery_qa", { ...ids, n: rec.n, person: rec.person, point: rec.point, outcome });
+    }
+    if (stoppedEarly) logger.event("discovery_stopped_early", { ...ids, reason: stoppedEarly });
+
+    const result: DiscoveryResult = {
+      order_id: order.order_id,
+      asked: records.length,
+      stopped_early: stoppedEarly,
+      points: points.map((p) => {
+        const answers = records
+          .filter((r) => r.point === p.id && r.outcome === "answered")
+          .map((r) => ({ person: r.person, answer: r.answer as string }));
+        return { ...p, status: answers.length > 0 ? "answered" : "DEFAULT", answers };
+      }),
+    };
+    memory.put("discovery", order.order_id, { result, records });
+    writeFileSync(moldFile, renderMold(order, result, view));
+    logger.event("discovery_done", {
+      ...ids,
+      asked: result.asked,
+      answered_points: result.points.filter((p) => p.status === "answered").map((p) => p.id),
+      default_points: result.points.filter((p) => p.status === "DEFAULT").map((p) => p.id),
+      conversation_log: logFile,
+      mold: moldFile,
+    });
+  };
+}
