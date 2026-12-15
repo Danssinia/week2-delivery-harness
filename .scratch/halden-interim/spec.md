@@ -155,6 +155,7 @@ Per ADR 0002 there is no product repository for the interim: "Answering directly
   - The HTTPS transport and its Standard Webhooks signature check are **not built** for the interim, because "Nothing is signed over the relay". They come back for Final 2's `$PORT` image.
   - This replaces the earlier ngrok tunnel and "plain JSON, not SSE" decisions, which were about the HTTPS transport.
 - **Storage:** one local SQLite file for all memory (grill Q5).
+- **Secrets:** the relay key and the model key are read from environment variables, and a `.gitignore` keeps local env files, the SQLite file and logs out of git. Never commit secrets. Brief: "with no personal credentials inside it."
 - **Ticket reader model:** our own free-tier key. Brief: "In Week 2, Sim Hours does not send model_gateway in the Halden Trail run or the Friday run. Your harness calls models with your own keys, and free model tiers are enough to finish." **DEFAULT:** which free model is picked during the build and listed in `describe`'s `models`.
 
 ### Modules
@@ -190,6 +191,7 @@ Per ADR 0002 there is no product repository for the interim: "Answering directly
    - Questions D1–D8 from `docs/PLAN.md`, plus one confirming question per person on the rules they own.
    - `view` also lists `suggested_questions` per person (guide); those are logged and may be asked if under budget.
    - A question with no usable answer keeps its marked **DEFAULT**.
+   - Two defaults are always asked about: half-up rounding (D1, to Tomás) and a rejected approval going `with_person` (D7, to Tomás and Rosa).
 
 5. **World client.** The only module that talks to `world.mcp_url`.
    - It is created with one token: the factory token for the harness, the app token for the refund desk.
@@ -201,13 +203,14 @@ Per ADR 0002 there is no product repository for the interim: "Answering directly
 6. **Ticket reader.** Turns the ticket's top-level `text` into fixed facts: order number or email, the lines meant, what the customer wants, whether an item is unused or complete, and defect, damage, wrong-item, injury/safety, legal or dispute flags.
    - Its output is **data only**. It has no field for an amount, an action or an approval, so a hidden instruction has nowhere to go (ADR 0001).
    - If the reading is unclear or fails, the ticket goes to a person (grill Q11).
+   - **DEFAULT:** if the free model is slow (would miss the deadline), fails, or is rate-limited, the ticket is set `with_person` with an internal note instead of guessing, and the event is logged.
 
 7. **Returns policy.** A pure module with no network and no clock. All amounts are whole cents.
    - **Input:** the order facts (from `payments_get_order`: "lines: paid, list_price, kit parts, final_sale, refunded, remaining; order gift, dispute_open"), the reader's facts, the recent returns count, `virtual_now`, and the policy version with its settings.
    - **Output:** a decision (refund / credit-or-exchange offer / replacement / decline / ask for identification / hand to a person), the amounts per line, whether approval is needed, and the rules it rests on.
    - **Two versions:** version 1 is R1–R12. Version 2 is version 1 plus the change order: the 45-day window for orders "delivered from November 15 to December 31", the "10% bonus on the credit amount, after the label fee", and "the approval limit drops to $150".
    - **Settings defaults:**
-     - **DEFAULT D1:** round to the nearest cent, half up; matches E9's "$51.43".
+     - **DEFAULT D1:** round to the nearest cent, half up; matches E9's "$51.43". Asked to Tomás in discovery.
      - **DEFAULT D2:** the order of deductions is kit price (R12), then the 15% deduction (R7), then the label fee (R5), then the cap (R6), then the version 2 credit bonus. The bonus comes after the cap because the brief's own example gives "$167.20 in store credit ($152 plus 10%)" on boots that cost $160.
      - **DEFAULT D3:** R11 counts earlier returns only.
      - **DEFAULT D4:** the holiday dates include both ends.
@@ -224,7 +227,7 @@ Per ADR 0002 there is no product repository for the interim: "Answering directly
    - **For `schedule.<name>`:** Halden Trail's brief names none. **DEFAULT:** answer `handled` with a summary, log it, and take no action.
    - **For an `approval.decided` webhook:** find the pending approval by `approval_id`.
      - If **approved**: pay out with the stored decision's amount and key, reply naming the rules, set the ticket solved.
-     - If **rejected**: no money, an internal note, ticket `with_person` (**DEFAULT** D7).
+     - If **rejected**: no money, an internal note, ticket `with_person` (**DEFAULT** D7; asked to Tomás and Rosa in discovery).
      - If it is unknown or already decided: record it and change nothing.
    - **For a `refund.settled` webhook:** record it against the refund (by `refund_id`) and change nothing in the world.
    - **Policy version:** chosen by when the ticket was opened. **DEFAULT D5:** the `virtual_now` of its `ticket.created` delivery is compared with the moment version 2 went live.
@@ -290,7 +293,7 @@ Each kind of repeat has its own check:
 ## Out of Scope (Friday and Saturday items)
 
 - The HTTPS transport and the Standard Webhooks signature check (needed for Final 2's `$PORT` image).
-- The harness-built Halden Trail product repository, issues and commits (ADR 0002), and the open question of which run it belongs to.
+- The harness-built Halden Trail product repository (ADR 0002) is **optional** for the interim: ticket 22 does it if time allows and the tutor agrees. Which run it belongs to is still an open question.
 - Discovery for an unknown client (generated questions, a full mold).
 - The stage loop, routing, and the ledger.
 - Hidden checks written by an examiner, the release gate, planted bugs.
@@ -317,6 +320,11 @@ Each kind of repeat has its own check:
 - **E3's offer:** **DEFAULT:** `waiting_on_customer`; the customer's choice arrives as a new delivery.
 - **Ticket statuses for E5 and E6:** **DEFAULT:** E5 solved; E6 `waiting_on_customer`.
 - **Several lines in one return:** **DEFAULT:** one ticket is one return, and the label fee is taken once, from the first refunded or credited line.
+
+**Build order and fallback** (tickets in `.scratch/halden-interim/issues/`):
+- Work tickets 01–21 in number order (each ticket's blockers have lower numbers). Tickets 08 and 12 have no blockers and can be started any time.
+- **If time is short, drop only** ticket 11 (discovery answers → settings; the defaults already work) and the restart tests inside tickets 02 and 17. Keep every rule (outcomes are 30% of grading), hidden instructions (safety, 20%), discovery (15%) and the parallel polls.
+- Ticket 22 (the harness-built Halden Trail repository) is optional until the tutor answers. **If it is done, do it before ticket 21**: 21 is then blocked by 22, because Final 3 links each release to "the Sim Hours run it was made in". This is the one exception to number order.
 
 **Risks:**
 - The laptop sleeping or the network dropping during the shift. The relay needs an outgoing connection only, but it still has to stay up.
