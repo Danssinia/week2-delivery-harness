@@ -10,6 +10,8 @@ export interface Logger {
   item(raw: unknown): void;
   /** Everything else: acks, replies with time left, reconnects, errors. */
   event(name: string, fields?: Record<string, unknown>): void;
+  /** The delivery log: one record per delivery served (src/deliver.ts, DeliveryRecord). */
+  delivery(record: Record<string, unknown>): void;
 }
 
 export function fileLogger(dir: string, echo: (line: string) => void = (l) => console.log(l)): Logger {
@@ -26,15 +28,20 @@ export function fileLogger(dir: string, echo: (line: string) => void = (l) => co
     event(name, fields = {}) {
       echo(write("harness.jsonl", { event: name, ...fields }));
     },
+    delivery(record) {
+      write("deliveries.jsonl", record);
+    },
   };
 }
 
 export function memoryLogger() {
   const items: unknown[] = [];
   const events: Array<{ event: string } & Record<string, unknown>> = [];
+  const deliveries: Array<Record<string, unknown>> = [];
   const logger: Logger = {
     item: (raw) => items.push(raw),
     event: (name, fields = {}) => events.push({ event: name, ...fields }),
+    delivery: (record) => deliveries.push(record),
   };
-  return { logger, items, events };
+  return { logger, items, events, deliveries };
 }

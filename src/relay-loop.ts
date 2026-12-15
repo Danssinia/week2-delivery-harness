@@ -21,6 +21,7 @@
 import { describe, type FrontDoor, type ToolResult } from "./front-door.js";
 import { parseInboxItem, timeLeftMs, type InboxItem } from "./inbox-item.js";
 import type { Logger } from "./log.js";
+import type { Memory } from "./memory.js";
 import { isBrokenConnection, isTimeout, RelayConnectError, RelayToolError, type RelayPort } from "./relay.js";
 
 /** Guide: output is "an object, ≤ 64 KiB, no NUL bytes". */
@@ -35,7 +36,10 @@ export function createItemHandler(frontDoor: FrontDoor): ItemHandler {
       case "health":
         return { output: describe() };
       case "call":
-        return frontDoor.call(item.tool, item.args);
+        return frontDoor.call(item.tool, item.args, {
+          messageId: item.messageId,
+          deadlineWallMs: item.deadlineWallMs,
+        });
       case "probe":
         // DEFAULT: the guide does not describe probe; reply at once with an empty output.
         return { output: {} };
@@ -45,6 +49,33 @@ export function createItemHandler(frontDoor: FrontDoor): ItemHandler {
       default:
         return { error: { code: "unknown_kind", message: `Unknown item kind ${JSON.stringify(item.kind)}` } };
     }
+  };
+}
+
+/**
+ * A re-offered item (brief: "An item not acknowledged is offered again after 30 s with the same
+ * message_id") is not handled again: its stored reply is sent again instead. An item that comes
+ * back while the first copy is still being handled waits for that answer.
+ * DEFAULT: an `internal_error` reply (our handler crashed) is not stored, so a re-offer retries.
+ */
+export function rememberReplies(handle: ItemHandler, memory: Memory, logger?: Logger): ItemHandler {
+  return async (item) => {
+    const { answer, repeat } = await memory.once(
+      "message_id",
+      item.messageId,
+      () => handle(item),
+      (result) => !("error" in result && result.error.code === "internal_error"),
+    );
+    if (repeat) {
+      logger?.event("message_repeat", {
+        message_id: item.messageId,
+        kind: item.kind,
+        tool: item.tool,
+        delivery: item.raw.delivery ?? null,
+        note: "re-offered item: not handled again; first reply sent again",
+      });
+    }
+    return answer;
   };
 }
 

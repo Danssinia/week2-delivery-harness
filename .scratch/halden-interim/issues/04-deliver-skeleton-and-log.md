@@ -8,9 +8,20 @@
 
 **Status:** ready-for-agent
 
-- [ ] `deliver` answers with all required fields and `served_by_version` from the live policy version.
-- [ ] A repeated `request_id` returns the stored first answer and does nothing.
-- [ ] Kinds `ticket.created` and `schedule.<name>` are routed to separate (stub) handlers.
-- [ ] One log record per delivery: `request_id`, kind, `served_by_version`, status, time, world calls.
+- [x] `deliver` answers with all required fields and `served_by_version` from the live policy version.
+- [x] A repeated `request_id` returns the stored first answer and does nothing.
+- [x] Kinds `ticket.created` and `schedule.<name>` are routed to separate (stub) handlers.
+- [x] One log record per delivery: `request_id`, kind, `served_by_version`, status, time, world calls.
 
 **How to test:** Send a `deliver` twice with the same `request_id` → equal answers, one log record of work. Send one of each kind → each reaches its handler.
+
+## Comments
+
+**2026-12-15, implementation (unit-tested with the fake relay; nothing run in Sim Hours):**
+- Code: `src/deliver.ts` (`createDeliver`, `stubHandlers`), `src/live-version.ts`, `Logger.delivery` in `src/log.ts` (writes `logs/deliveries.jsonl`). Tests: `test/deliver.test.ts`.
+- Answer: `{request_id, status, served_by_version, summary}`, summary cut to 2,000 chars. `served_by_version` is the live version when the delivery is taken. **DEFAULT:** "1.0.0" until the change order (ticket 18) stores "1.1.0".
+- A repeated `request_id` returns the stored first answer, runs no handler and writes no delivery record (`delivery_repeat` goes to the harness log).
+- `ticket.created` → `ticketCreated` stub (`handled`, "not implemented yet"); `schedule.<name>` → `schedule` stub (`handled`, no action, spec DEFAULT). Handlers get the item's deadline (`deadlineWallMs`) and `recordWorldCall` for the log.
+- **DEFAULT:** an unknown kind, or missing `product_id`/`kind`/`virtual_now`/`payload`, → `rejected` with a summary saying why (stored like any answer). A missing `request_id` → `error {code: "invalid_arguments"}`.
+- Delivery record: `request_id, product_id, kind, served_by_version, status, time, virtual_now, message_id, handle_ms, summary, world_calls[]`.
+- If a handler throws, nothing is stored and the item gets `internal_error`; a retry runs again. Ticket 13 must answer in time and use idempotency keys so a rerun never pays twice.

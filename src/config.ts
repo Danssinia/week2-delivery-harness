@@ -6,11 +6,14 @@
  * - SIMHOURS_URL (required): the Sim Hours host, e.g. https://<sim hours>. The relay is at
  *   `/api/mcp/relay` on it. DEFAULT: the guide names no variable for the host; this is ours.
  * - HARNESS_LOG_DIR (optional, default `logs`): where the raw item log is written.
+ * - HARNESS_DB_PATH (optional, default `data/harness.sqlite`): the memory file. DEFAULT: our own
+ *   name and place; `*.sqlite` is in .gitignore.
  */
 export interface Config {
   relayKey: string;
   relayUrl: URL;
   logDir: string;
+  dbPath: string;
 }
 
 export class ConfigError extends Error {}
@@ -37,5 +40,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new ConfigError("SIMHOURS_URL must be https:// (the relay key is a bearer token).");
   }
 
-  return { relayKey, relayUrl, logDir: env.HARNESS_LOG_DIR?.trim() || "logs" };
+  return {
+    relayKey,
+    relayUrl,
+    logDir: env.HARNESS_LOG_DIR?.trim() || "logs",
+    dbPath: env.HARNESS_DB_PATH?.trim() || "data/harness.sqlite",
+  };
 }

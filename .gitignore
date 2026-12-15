@@ -14,5 +14,9 @@ dist/
 *.db-journal
 *.db-wal
 *.db-shm
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+data/
 logs/
 *.log

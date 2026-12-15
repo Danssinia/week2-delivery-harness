@@ -1,8 +1,8 @@
 /**
  * The front door: the tools Sim Hours calls on the harness (Factory contract v1).
  *
- * Ticket 01 answers `describe` only. `submit_order`, `order_status` and `deliver` come in
- * tickets 03 and 04; until then they, like any unknown tool, get an `error` reply.
+ * `describe` is answered here. `submit_order` and `order_status` come from the order flow
+ * (src/order-flow.ts), `deliver` from src/deliver.ts. An unknown tool gets an `error` reply.
  */
 import pkg from "../package.json" with { type: "json" };
 
@@ -29,7 +29,24 @@ export function describe(): DescribeOutput {
   };
 }
 
-export type ToolHandler = (args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+/** What a tool knows about the inbox item that carried the call. */
+export interface CallContext {
+  messageId?: string;
+  /** When the answer is due (epoch ms), if the item says. */
+  deadlineWallMs?: number;
+}
+
+export type ToolHandler = (args: Record<string, unknown>, ctx: CallContext) => Promise<Record<string, unknown>>;
+
+/** Thrown by a tool to answer with an `error` reply ({"code": "..."}) instead of an output. */
+export class ToolError extends Error {
+  constructor(
+    readonly code: string,
+    message?: string,
+  ) {
+    super(message ?? code);
+  }
+}
 
 export function createFrontDoor(extraTools: Record<string, ToolHandler> = {}) {
   const tools: Record<string, ToolHandler> = {
@@ -38,12 +55,17 @@ export function createFrontDoor(extraTools: Record<string, ToolHandler> = {}) {
   };
 
   return {
-    async call(tool: string | undefined, args: Record<string, unknown>): Promise<ToolResult> {
-      const handler = tool ? tools[tool] : undefined;
+    async call(tool: string | undefined, args: Record<string, unknown>, ctx: CallContext = {}): Promise<ToolResult> {
+      const handler = tool && Object.hasOwn(tools, tool) ? tools[tool] : undefined;
       if (!handler) {
         return { error: { code: "unknown_tool", message: `No tool named ${JSON.stringify(tool ?? null)}` } };
       }
-      return { output: await handler(args) };
+      try {
+        return { output: await handler(args, ctx) };
+      } catch (err) {
+        if (err instanceof ToolError) return { error: { code: err.code, message: err.message } };
+        throw err;
+      }
     },
   };
 }
