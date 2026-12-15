@@ -19,9 +19,9 @@ export interface DescribeOutput {
 
 /**
  * Guide: describe → contract_version ("1"), name, version (repo_url, harnesses, models).
- * `models` lists the ticket reader's free model (a setting: HARNESS_READER_MODEL, see config.ts).
+ * `models` lists the ticket reader's free models, first then fallback (settings, see config.ts).
  */
-export function describe(models: string[] = [readerSettings().model]): DescribeOutput {
+export function describe(models: string[] = readerSettings().models): DescribeOutput {
   return {
     contract_version: "1",
     name: pkg.name,

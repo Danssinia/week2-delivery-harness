@@ -10,8 +10,9 @@
  * - Anything short of a clear, valid reading is `with_person` (DEFAULT): the model said it is
  *   unclear, the output was invalid, or the call failed, was rate-limited or ran out of time. The
  *   reason is logged.
- * - Rate limits and outages are retried with a short backoff, inside a time budget well inside the
- *   delivery deadline.
+ * - Rate limits, outages and slow calls are retried with a backoff (Retry-After respected), first
+ *   on the fallback model, inside a time budget that always ends 15 s before the delivery
+ *   deadline. Every failed try is logged with the model, the HTTP status and the provider's message.
  * - The same ticket is read once: its first reading is kept in memory and a re-sent ticket gets it
  *   back. A failed call is not a reading, so it is not kept; the next try calls the model again.
  */
@@ -251,20 +252,29 @@ export type WithPersonReason =
   | "empty_text";
 
 export type ReaderResult =
+  /** `model` is the model that answered. */
   | { outcome: "facts"; facts: TicketFacts; model: string; cached: boolean }
   | { outcome: "with_person"; reason: WithPersonReason; detail: string; model: string | null; cached: boolean };
 
 export interface ReaderOptions {
-  /** The model, or null when no key is set (every ticket then goes to a person). */
-  model: ReaderModel | null;
+  /**
+   * The models, first then fallback; empty when no key is set (every ticket then goes to a
+   * person). After a failed try the next model in the list is tried, wrapping round.
+   */
+  models: ReaderModel[];
   memory: Memory;
   logger: Logger;
-  /** The most time one reading may take, retries included. DEFAULT 20 s. */
+  /** The most time one reading may take, retries included. DEFAULT 90 s. */
   budgetMs?: number;
-  /** The most time one model call may take. DEFAULT 8 s. */
+  /** The most time one model call may take. DEFAULT 30 s. */
   attemptTimeoutMs?: number;
-  /** Waits between tries; its length + 1 is the number of tries. DEFAULT 0.5 s, then 1.5 s. */
+  /**
+   * Waits before going back to a model already tried (at least its Retry-After); its length + 1
+   * is the most tries. DEFAULT 2 s, 5 s, 10 s. Moving on to a model not yet tried waits `switchMs`.
+   */
   backoffMs?: number[];
+  /** The wait before trying a model not yet tried. DEFAULT 0.5 s. */
+  switchMs?: number;
   /** Time kept back before the delivery deadline for the rest of the work. DEFAULT 15 s. */
   reserveMs?: number;
   now?: () => number;
@@ -283,27 +293,26 @@ const RETRIED: ReadonlySet<ModelFailure> = new Set(["rate_limited", "unavailable
 
 export function createTicketReader(opts: ReaderOptions) {
   const {
-    model,
+    models,
     memory,
     logger,
-    budgetMs = 20_000,
-    attemptTimeoutMs = 8_000,
-    backoffMs = [500, 1_500],
+    budgetMs = 90_000,
+    attemptTimeoutMs = 30_000,
+    backoffMs = [2_000, 5_000, 10_000],
+    switchMs = 500,
     reserveMs = 15_000,
     now = Date.now,
     sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   } = opts;
-  const modelName = model?.name ?? null;
-
-  const withPerson = (reason: WithPersonReason, detail: string): ReaderResult => ({
+  const withPerson = (reason: WithPersonReason, detail: string, model: string | null = models[0]?.name ?? null): ReaderResult => ({
     outcome: "with_person",
     reason,
-    detail,
-    model: modelName,
+    detail: detail.slice(0, 1_000),
+    model,
     cached: false,
   });
 
-  async function callOnce(text: string, timeoutMs: number): Promise<string> {
+  async function callOnce(model: ReaderModel, text: string, timeoutMs: number): Promise<string> {
     const ctrl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
@@ -314,7 +323,7 @@ export function createTicketReader(opts: ReaderOptions) {
     });
     try {
       return await Promise.race([
-        model!.generate({ system: SYSTEM_PROMPT, user: wrapCustomerText(text), schema: FACTS_JSON_SCHEMA }, ctrl.signal),
+        model.generate({ system: SYSTEM_PROMPT, user: wrapCustomerText(text), schema: FACTS_JSON_SCHEMA }, ctrl.signal),
         timeout,
       ]);
     } finally {
@@ -326,29 +335,44 @@ export function createTicketReader(opts: ReaderOptions) {
   async function readFresh(req: ReadRequest, key: string): Promise<ReaderResult & { attempts: number }> {
     const started = now();
     if (!req.text.trim()) return { ...withPerson("empty_text", "the ticket has no text"), attempts: 0 };
-    if (!model) return { ...withPerson("no_model", "GEMINI_API_KEY is not set"), attempts: 0 };
+    if (models.length === 0) return { ...withPerson("no_model", "GEMINI_API_KEY is not set", null), attempts: 0 };
 
     const endBy = Math.min(started + budgetMs, req.deadlineWallMs !== undefined ? req.deadlineWallMs - reserveMs : Infinity);
     let attempts = 0;
+    let i = 0;
     let last: ModelCallError | undefined;
+    const failures: string[] = [];
+    /** Per model: not before this time (from its last failure's backoff or Retry-After). */
+    const notBefore = new Map<string, number>();
 
     for (;;) {
       const left = endBy - now();
-      if (left < 500) {
+      if (left < 1_000) {
         if (!last) return { ...withPerson("no_time", `only ${Math.max(0, left)} ms left before the deadline reserve`), attempts };
+        failures.push("out of time");
         break;
       }
+      const model = models[i]!;
       attempts++;
       let raw: string;
       try {
-        raw = await callOnce(req.text, Math.min(attemptTimeoutMs, left));
+        raw = await callOnce(model, req.text, Math.min(attemptTimeoutMs, left));
       } catch (err) {
         last = err instanceof ModelCallError ? err : new ModelCallError("unavailable", String((err as Error)?.message ?? err));
-        if (!RETRIED.has(last.failure)) break;
-        const wait = Math.max(backoffMs[attempts - 1] ?? Infinity, last.retryAfterMs ?? 0);
-        if (attempts > backoffMs.length || now() + wait >= endBy - 500) break;
-        logger.event("ticket_reader.retry", { key, attempt: attempts, failure: last.failure, wait_ms: wait });
+        failures.push(`${model.name} ${last.failure}: ${last.message}`);
+        logger.event("ticket_reader.try_failed", { key, attempt: attempts, model: model.name, failure: last.failure, detail: last.message });
+        if (!RETRIED.has(last.failure) || attempts > backoffMs.length) break;
+        notBefore.set(model.name, now() + Math.max(backoffMs[attempts - 1]!, last.retryAfterMs ?? 0));
+        const next = (i + 1) % models.length;
+        const nextName = models[next]!.name;
+        const wait = notBefore.has(nextName) ? Math.max(switchMs, notBefore.get(nextName)! - now()) : switchMs;
+        if (now() + wait + 1_000 >= endBy) {
+          failures.push(`no time left to wait ${wait} ms for ${nextName}`);
+          break;
+        }
+        logger.event("ticket_reader.retry", { key, next_model: nextName, wait_ms: wait });
         await sleep(wait);
+        i = next;
         continue;
       }
 
@@ -356,13 +380,13 @@ export function createTicketReader(opts: ReaderOptions) {
       try {
         parsed = JSON.parse(raw);
       } catch {
-        return { ...withPerson("invalid_output", "the model's answer is not JSON"), attempts };
+        return { ...withPerson("invalid_output", `${model.name}'s answer is not JSON`, model.name), attempts };
       }
       const v = validateFacts(parsed);
-      if (!v.ok) return { ...withPerson("invalid_output", v.problems.slice(0, 5).join("; ")), attempts };
+      if (!v.ok) return { ...withPerson("invalid_output", v.problems.slice(0, 5).join("; "), model.name), attempts };
       const dropped = dropInventedIdentifiers(v.facts, req.text);
       if (dropped.length) logger.event("ticket_reader.dropped_identifier", { key, fields: dropped });
-      if (!v.facts.clear) return { ...withPerson("unclear_reading", v.facts.unclear_why ?? "the model could not tell"), attempts };
+      if (!v.facts.clear) return { ...withPerson("unclear_reading", v.facts.unclear_why ?? "the model could not tell", model.name), attempts };
       return { outcome: "facts", facts: v.facts, model: model.name, cached: false, attempts };
     }
 
@@ -372,7 +396,7 @@ export function createTicketReader(opts: ReaderOptions) {
       : last!.failure === "refused" ? "model_refused"
       : last!.failure === "bad_request" ? "model_error"
       : "model_unavailable";
-    return { ...withPerson(reason, `${last!.message} (after ${attempts} tries)`), attempts };
+    return { ...withPerson(reason, `${attempts} tries: ${failures.join(" | ")}`, null), attempts };
   }
 
   return {

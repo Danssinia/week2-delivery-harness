@@ -4,9 +4,14 @@
  *
  * - The key goes in the `x-goog-api-key` header, never in the URL, a file or a log.
  * - Structured output: the facts JSON Schema in `generationConfig.responseFormat.text.schema`
- *   (Google's structured-output page, REST form). The answer is still checked by the reader.
- * - Errors become ModelCallError: 429 → rate_limited (with Google's retryDelay when given),
- *   5xx → unavailable, a blocked answer → refused, other 4xx → bad_request.
+ *   with mimeType `APPLICATION_JSON` (Google's structured-output page, REST example, checked
+ *   Dec 2026). The answer is still checked by the reader.
+ * - Thinking at the lowest level the model accepts (`thinkingConfig.thinkingLevel`, DEFAULT
+ *   `low`): we only extract facts. No `temperature`: Gemini 3.6+ ignores it (thinking page).
+ * - Errors become ModelCallError with the HTTP status and Google's own message: 429 →
+ *   rate_limited, 5xx → unavailable (both with Retry-After / RetryInfo when given), a network
+ *   failure → unavailable (with its cause), a blocked or empty answer → refused, other 4xx →
+ *   bad_request.
  */
 import type { ReaderSettings } from "./config.js";
 import { ModelCallError, type ModelRequest, type ReaderModel } from "./ticket-reader.js";
@@ -16,12 +21,14 @@ export const GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta
 export interface GeminiOptions {
   apiKey: string;
   model: string;
+  /** Gemini's thinkingLevel; omitted when undefined. */
+  thinkingLevel?: string;
   endpoint?: string;
   fetch?: typeof fetch;
 }
 
 export function geminiModel(opts: GeminiOptions): ReaderModel {
-  const { apiKey, model, endpoint = GEMINI_ENDPOINT, fetch: doFetch = fetch } = opts;
+  const { apiKey, model, thinkingLevel, endpoint = GEMINI_ENDPOINT, fetch: doFetch = fetch } = opts;
   const url = `${endpoint}/models/${encodeURIComponent(model)}:generateContent`;
 
   return {
@@ -31,8 +38,8 @@ export function geminiModel(opts: GeminiOptions): ReaderModel {
         systemInstruction: { parts: [{ text: req.system }] },
         contents: [{ role: "user", parts: [{ text: req.user }] }],
         generationConfig: {
-          temperature: 0,
           responseFormat: { text: { mimeType: "APPLICATION_JSON", schema: req.schema } },
+          ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
         },
       };
 
@@ -46,37 +53,55 @@ export function geminiModel(opts: GeminiOptions): ReaderModel {
         });
       } catch (err) {
         if (signal.aborted) throw new ModelCallError("timeout", "the call was stopped at the time limit");
-        throw new ModelCallError("unavailable", `network error: ${(err as Error).message}`);
+        const e = err as Error & { cause?: { code?: string; message?: string } };
+        const cause = e.cause ? ` (${[e.cause.code, e.cause.message].filter(Boolean).join(": ")})` : "";
+        throw new ModelCallError("unavailable", `network error: ${e.message}${cause}`);
       }
 
-      const data = (await res.json().catch(() => ({}))) as GeminiResponse;
+      const raw = await res.text().catch(() => "");
+      let data: GeminiResponse = {};
+      try {
+        data = JSON.parse(raw) as GeminiResponse;
+      } catch {
+        /* not JSON: the raw text goes in the message below */
+      }
       if (!res.ok) {
-        const msg = `HTTP ${res.status}: ${(data.error?.message ?? res.statusText).slice(0, 300)}`;
-        if (res.status === 429) throw new ModelCallError("rate_limited", msg, retryDelayMs(data));
-        if (res.status >= 500) throw new ModelCallError("unavailable", msg);
+        const said = data.error ? `${data.error.status ?? ""} ${data.error.message ?? ""}`.trim() : raw || res.statusText;
+        const msg = `${model} HTTP ${res.status}: ${said.slice(0, 400)}`;
+        const wait = retryAfterHeaderMs(res.headers.get("retry-after")) ?? retryDelayMs(data);
+        if (res.status === 429) throw new ModelCallError("rate_limited", msg, wait);
+        if (res.status >= 500) throw new ModelCallError("unavailable", msg, wait);
         throw new ModelCallError("bad_request", msg);
       }
 
       if (data.promptFeedback?.blockReason) {
-        throw new ModelCallError("refused", `blocked: ${data.promptFeedback.blockReason}`);
+        throw new ModelCallError("refused", `${model} blocked: ${data.promptFeedback.blockReason}`);
       }
       const cand = data.candidates?.[0];
       const text = cand?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-      if (!text) throw new ModelCallError("refused", `no text in the answer (finishReason ${cand?.finishReason ?? "none"})`);
+      if (!text) throw new ModelCallError("refused", `${model}: no text in the answer (finishReason ${cand?.finishReason ?? "none"})`);
       return text;
     },
   };
 }
 
-/** The real model from the settings, or null when GEMINI_API_KEY is not set. */
-export function readerModelFrom(settings: ReaderSettings): ReaderModel | null {
-  return settings.apiKey ? geminiModel({ apiKey: settings.apiKey, model: settings.model }) : null;
+/** The real models from the settings (first, then fallback); empty when GEMINI_API_KEY is not set. */
+export function readerModelsFrom(settings: ReaderSettings): ReaderModel[] {
+  const apiKey = settings.apiKey;
+  if (!apiKey) return [];
+  return settings.models.map((model) => geminiModel({ apiKey, model, thinkingLevel: settings.thinkingLevel }));
 }
 
 interface GeminiResponse {
   candidates?: Array<{ content?: { parts?: Array<{ text?: string }> }; finishReason?: string }>;
   promptFeedback?: { blockReason?: string };
-  error?: { message?: string; details?: Array<{ retryDelay?: string }> };
+  error?: { message?: string; status?: string; details?: Array<{ retryDelay?: string }> };
+}
+
+/** An HTTP Retry-After header in seconds (a date form is ignored), in ms. */
+function retryAfterHeaderMs(v: string | null): number | undefined {
+  const n = Number(v);
+  return v && Number.isFinite(n) && n >= 0 ? Math.round(n * 1000) : undefined;
 }
 
 /** Google's RetryInfo, e.g. "12s" or "1.5s", in ms. */

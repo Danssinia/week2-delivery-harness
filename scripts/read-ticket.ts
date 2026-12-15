@@ -6,7 +6,7 @@
  * Uses a throwaway memory and prints the reader's events and its result. The key is never printed.
  */
 import { readerSettings } from "../src/config.js";
-import { readerModelFrom } from "../src/gemini.js";
+import { readerModelsFrom } from "../src/gemini.js";
 import { memoryLogger } from "../src/log.js";
 import { openMemory } from "../src/memory.js";
 import { createTicketReader } from "../src/ticket-reader.js";
@@ -20,6 +20,13 @@ const settings = readerSettings();
 if (!settings.apiKey) console.error("Note: GEMINI_API_KEY is not set, so the answer will be with_person (no_model).");
 
 const { logger, events } = memoryLogger();
-const reader = createTicketReader({ model: readerModelFrom(settings), memory: openMemory(":memory:"), logger, budgetMs: settings.budgetMs });
+const reader = createTicketReader({
+  models: readerModelsFrom(settings),
+  memory: openMemory(":memory:"),
+  logger,
+  budgetMs: settings.budgetMs,
+  attemptTimeoutMs: settings.attemptTimeoutMs,
+});
+const started = Date.now();
 const result = await reader.read({ ticketId: "manual-1", text });
-console.log(JSON.stringify({ model: settings.model, events, result }, null, 2));
+console.log(JSON.stringify({ models: settings.models, thinking: settings.thinkingLevel, seconds: (Date.now() - started) / 1000, events, result }, null, 2));

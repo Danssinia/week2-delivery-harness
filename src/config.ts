@@ -60,22 +60,42 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
  *   Without it, every ticket goes to a person.
  * - HARNESS_READER_MODEL (optional): the model name. DEFAULT `gemini-3.8-flash`, the latest stable
  *   Flash model on the Gemini API free tier (Google's models and pricing pages, Dec 2026).
- * - HARNESS_READER_BUDGET_MS (optional, default 20000): the most time one reading may take, all
- *   retries included. Well inside deliver's 60 s default deadline.
+ * - HARNESS_READER_FALLBACK_MODEL (optional): tried when the first model is unavailable, overloaded
+ *   or slow. DEFAULT `gemini-3.7-flash`; `none` turns it off.
+ * - HARNESS_READER_THINKING (optional): Gemini's thinkingLevel. DEFAULT `low`, the lowest level
+ *   gemini-3.8-flash accepts (Google's thinking page: `minimal` "Not supported on … gemini-3.8-flash").
+ * - HARNESS_READER_BUDGET_MS (optional, default 90000): the most time one reading may take, all
+ *   retries included. The reader also always stops 15 s before the delivery deadline.
+ * - HARNESS_READER_ATTEMPT_MS (optional, default 30000): the most time one model call may take.
  */
 export const DEFAULT_READER_MODEL = "gemini-3.8-flash";
+export const DEFAULT_READER_FALLBACK_MODEL = "gemini-3.7-flash";
 
 export interface ReaderSettings {
   apiKey?: string;
+  /** The first model, then the fallback (if any). */
+  models: string[];
+  /** The first model's name. */
   model: string;
+  thinkingLevel: string;
   budgetMs: number;
+  attemptTimeoutMs: number;
 }
 
 export function readerSettings(env: NodeJS.ProcessEnv = process.env): ReaderSettings {
-  const budget = Number(env.HARNESS_READER_BUDGET_MS);
+  const ms = (v: string | undefined, dflt: number) => {
+    const n = Number(v);
+    return v && Number.isFinite(n) && n > 0 ? n : dflt;
+  };
+  const model = env.HARNESS_READER_MODEL?.trim() || DEFAULT_READER_MODEL;
+  const fb = env.HARNESS_READER_FALLBACK_MODEL?.trim() || DEFAULT_READER_FALLBACK_MODEL;
+  const models = fb.toLowerCase() === "none" || fb === model ? [model] : [model, fb];
   return {
     apiKey: env.GEMINI_API_KEY?.trim() || undefined,
-    model: env.HARNESS_READER_MODEL?.trim() || DEFAULT_READER_MODEL,
-    budgetMs: Number.isFinite(budget) && budget > 0 ? budget : 20_000,
+    models,
+    model,
+    thinkingLevel: env.HARNESS_READER_THINKING?.trim() || "low",
+    budgetMs: ms(env.HARNESS_READER_BUDGET_MS, 90_000),
+    attemptTimeoutMs: ms(env.HARNESS_READER_ATTEMPT_MS, 30_000),
   };
 }

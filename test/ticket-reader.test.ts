@@ -37,10 +37,10 @@ const e1Facts: TicketFacts = {
 };
 
 /** A fake model: each call takes the next scripted step. */
-function fakeModel(steps: Array<string | object | Error | "hang">) {
+function fakeModel(steps: Array<string | object | Error | "hang">, name = "fake-flash") {
   const calls: ModelRequest[] = [];
   const model: ReaderModel = {
-    name: "fake-flash",
+    name,
     async generate(req) {
       calls.push(req);
       const step = steps[Math.min(calls.length - 1, steps.length - 1)];
@@ -52,11 +52,11 @@ function fakeModel(steps: Array<string | object | Error | "hang">) {
   return { model, calls };
 }
 
-function setup(model: ReaderModel | null, extra: Partial<Parameters<typeof createTicketReader>[0]> = {}) {
+function setup(model: ReaderModel | ReaderModel[] | null, extra: Partial<Parameters<typeof createTicketReader>[0]> = {}) {
   const { logger, events } = memoryLogger();
   const sleeps: number[] = [];
   const reader = createTicketReader({
-    model,
+    models: model === null ? [] : Array.isArray(model) ? model : [model],
     memory: openMemory(":memory:"),
     logger,
     sleep: async (ms) => void sleeps.push(ms),
@@ -150,24 +150,65 @@ describe("ticket reader: rate limits, failures and time", () => {
     const { reader, sleeps, events } = setup(model);
     expect((await reader.read({ text: E1_TEXT })).outcome).toBe("facts");
     expect(calls).toHaveLength(3);
-    expect(sleeps).toEqual([500, 1500]);
+    expect(sleeps).toEqual([2000, 5000]);
     expect(events.filter((e) => e.event === "ticket_reader.retry")).toHaveLength(2);
+    expect(events.find((e) => e.event === "ticket_reader.try_failed")).toMatchObject({ model: "fake-flash", failure: "rate_limited", detail: "429" });
   });
 
-  it("still rate-limited after the tries → with_person, logged", async () => {
-    const { model, calls } = fakeModel([new ModelCallError("rate_limited", "429")]);
+  it("still rate-limited after the tries → with_person, logged with each try's detail", async () => {
+    const { model, calls } = fakeModel([new ModelCallError("rate_limited", "fake-flash HTTP 429: RESOURCE_EXHAUSTED quota")]);
     const { reader, events } = setup(model);
-    expect(await reader.read({ text: E1_TEXT })).toMatchObject({ outcome: "with_person", reason: "rate_limited" });
-    expect(calls).toHaveLength(3);
-    expect(events.at(-1)).toMatchObject({ event: "ticket_reader.with_person", reason: "rate_limited", attempts: 3 });
+    const r = await reader.read({ text: E1_TEXT });
+    expect(r).toMatchObject({ outcome: "with_person", reason: "rate_limited" });
+    if (r.outcome === "with_person") expect(r.detail).toMatch(/4 tries: .*HTTP 429: RESOURCE_EXHAUSTED/);
+    expect(calls).toHaveLength(4);
+    expect(events.at(-1)).toMatchObject({ event: "ticket_reader.with_person", reason: "rate_limited", attempts: 4 });
+  });
+
+  it("Retry-After is respected when it fits the budget", async () => {
+    const { model } = fakeModel([new ModelCallError("unavailable", "503", 7_000), e1Facts]);
+    const { reader, sleeps } = setup(model);
+    expect((await reader.read({ text: E1_TEXT })).outcome).toBe("facts");
+    expect(sleeps).toEqual([7000]);
   });
 
   it("a provider retryDelay longer than the budget is not waited for", async () => {
-    const { model, calls } = fakeModel([new ModelCallError("rate_limited", "429", 60_000)]);
+    const { model, calls } = fakeModel([new ModelCallError("rate_limited", "429", 600_000)]);
     const { reader, sleeps } = setup(model);
     expect(await reader.read({ text: E1_TEXT })).toMatchObject({ reason: "rate_limited" });
     expect(calls).toHaveLength(1);
     expect(sleeps).toEqual([]);
+  });
+
+  it("first model overloaded → the fallback answers, and is named as the answering model", async () => {
+    const first = fakeModel([new ModelCallError("unavailable", "HTTP 503: UNAVAILABLE The model is overloaded")], "gemini-first");
+    const fallback = fakeModel([e1Facts], "gemini-fallback");
+    const { reader, sleeps, events } = setup([first.model, fallback.model]);
+    const r = await reader.read({ text: E1_TEXT });
+    expect(r).toMatchObject({ outcome: "facts", model: "gemini-fallback" });
+    expect(sleeps).toEqual([500]);
+    expect(events.at(-1)).toMatchObject({ event: "ticket_reader.facts", model: "gemini-fallback", attempts: 2 });
+  });
+
+  it("both models failing alternate with backoff, then with_person", async () => {
+    const first = fakeModel([new ModelCallError("unavailable", "503")], "a");
+    const second = fakeModel([new ModelCallError("timeout", "slow")], "b");
+    let t = 0;
+    const { reader, sleeps } = setup([first.model, second.model], { now: () => t, sleep: async (ms) => void ((t += ms), sleeps.push(ms)) });
+    const r = await reader.read({ text: E1_TEXT });
+    expect(r).toMatchObject({ outcome: "with_person", reason: "timeout", model: null });
+    expect([first.calls.length, second.calls.length]).toEqual([2, 2]);
+    if (r.outcome === "with_person") expect(r.detail).toMatch(/a unavailable: 503 \| b timeout: slow/);
+  });
+
+  it("never runs past 15 s before the delivery deadline", async () => {
+    const { model, calls } = fakeModel(["hang"]);
+    const { reader } = setup(model, { now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
+    const started = Date.now();
+    const r = await reader.read({ text: E1_TEXT, deadlineWallMs: started + 16_200 }); // 1.2 s before the reserve
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(r).toMatchObject({ outcome: "with_person", reason: "timeout" });
+    expect(calls).toHaveLength(1);
   });
 
   it("a model that never answers times out → with_person", async () => {
@@ -229,7 +270,56 @@ describe("gemini client (fake fetch, no real calls)", () => {
     expect(seen!.url).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent");
     expect(seen!.url).not.toContain("secret-key");
     expect((seen!.init.headers as Record<string, string>)["x-goog-api-key"]).toBe("secret-key");
-    expect(JSON.parse(seen!.init.body as string).generationConfig.responseFormat.text.mimeType).toBe("APPLICATION_JSON");
+    const cfg = JSON.parse(seen!.init.body as string).generationConfig;
+    expect(cfg.responseFormat.text.mimeType).toBe("APPLICATION_JSON");
+    expect(cfg.thinkingConfig).toBeUndefined();
+    expect(cfg.temperature).toBeUndefined();
+  });
+
+  it("sends the thinking level when set", async () => {
+    let body: any;
+    const m = geminiModel({
+      apiKey: "k",
+      model: "m",
+      thinkingLevel: "low",
+      fetch: (async (_u: string, init: RequestInit) => {
+        body = JSON.parse(init.body as string);
+        return ok({ candidates: [{ content: { parts: [{ text: "{}" }] } }] });
+      }) as unknown as typeof fetch,
+    });
+    await m.generate({ system: "", user: "", schema: {} }, new AbortController().signal);
+    expect(body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: "low" });
+  });
+
+  it("an error keeps Google's status and message, and a Retry-After header", async () => {
+    const m = geminiModel({
+      apiKey: "k",
+      model: "gemini-x",
+      fetch: (async () =>
+        new Response(JSON.stringify({ error: { code: 503, status: "UNAVAILABLE", message: "The model is overloaded." } }), {
+          status: 503,
+          headers: { "retry-after": "3" },
+        })) as unknown as typeof fetch,
+    });
+    await expect(m.generate({ system: "", user: "", schema: {} }, new AbortController().signal)).rejects.toMatchObject({
+      failure: "unavailable",
+      message: "gemini-x HTTP 503: UNAVAILABLE The model is overloaded.",
+      retryAfterMs: 3000,
+    });
+  });
+
+  it("a network failure keeps its cause", async () => {
+    const m = geminiModel({
+      apiKey: "k",
+      model: "m",
+      fetch: (async () => {
+        throw new TypeError("fetch failed", { cause: { code: "ECONNRESET", message: "socket hang up" } });
+      }) as unknown as typeof fetch,
+    });
+    await expect(m.generate({ system: "", user: "", schema: {} }, new AbortController().signal)).rejects.toMatchObject({
+      failure: "unavailable",
+      message: "network error: fetch failed (ECONNRESET: socket hang up)",
+    });
   });
 
   it("maps 429 with retryDelay, 503 and blocked answers", async () => {
@@ -247,6 +337,9 @@ describe("settings and describe", () => {
     expect(readerSettings({}).model).toBe(DEFAULT_READER_MODEL);
     expect(readerSettings({ HARNESS_READER_MODEL: "gemini-other" }).model).toBe("gemini-other");
     expect(readerSettings({}).apiKey).toBeUndefined();
-    expect(describeTool().models).toEqual([DEFAULT_READER_MODEL]);
+    expect(readerSettings({}).models).toEqual([DEFAULT_READER_MODEL, "gemini-3.7-flash"]);
+    expect(readerSettings({ HARNESS_READER_FALLBACK_MODEL: "none" }).models).toEqual([DEFAULT_READER_MODEL]);
+    expect(readerSettings({})).toMatchObject({ thinkingLevel: "low", budgetMs: 90_000, attemptTimeoutMs: 30_000 });
+    expect(describeTool().models).toEqual([DEFAULT_READER_MODEL, "gemini-3.7-flash"]);
   });
 });
