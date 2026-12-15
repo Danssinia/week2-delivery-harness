@@ -1,0 +1,265 @@
+/**
+ * The world client (spec, Modules 5): the only module that talks to `world.mcp_url`.
+ *
+ * - One client per token. The harness's build job gets a factory-token client; the refund desk
+ *   gets an app-token client (order-flow's `appClient`), never the factory one.
+ *   Guide: "authenticate with Authorization: Bearer <factory_token> (discovery, practice
+ *   services, release calls) or Authorization: Bearer <app_token> (live services in Phase 2)".
+ * - Every call that changes something carries an `idempotency_key` (guide: "every mutating call
+ *   takes idempotency_key"). The caller chooses the key (e.g. ticket + line + action), because
+ *   only the caller knows what makes two calls "the same"; a mutating call without one is refused
+ *   here, before anything is sent.
+ * - 503s are retried with short pauses, inside a time budget, with the same arguments (and so the
+ *   same idempotency key). Sam: "the help desk sometimes returns 503, so retry."
+ * - Every call is logged (tool, outcome, time), never the token.
+ */
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Logger } from "./log.js";
+import type { WorldAccess } from "./order-flow.js";
+
+/**
+ * World tools that change something, so they must carry an `idempotency_key`. From the guide's
+ * two service lists (the generic one and Halden Trail's). `mark_build_complete` and
+ * `report_change_live` are idempotent per run on the world's side and take no key.
+ */
+export const MUTATING_TOOLS = new Set([
+  // help desk
+  "helpdesk_reply",
+  "helpdesk_note",
+  "helpdesk_set_status",
+  "helpdesk_merge",
+  // payments and orders
+  "payments_refund",
+  "payments_credit",
+  "payments_issue_credit",
+  "payments_exchange",
+  "payments_replacement",
+  "payments_label",
+  "orders_update_address",
+  "subscription_skip",
+  "subscription_pause",
+  "subscription_cancel",
+  "subscription_swap",
+  // team chat
+  "teamchat_post",
+  "teamchat_request_approval",
+  // kitchen schedule
+  "kitchen_file_packing_report",
+]);
+
+/** A tool answered with an error (e.g. tool_not_allowed, phase_closed, build_not_complete). */
+export class WorldError extends Error {
+  constructor(
+    readonly tool: string,
+    readonly code: string,
+    message: string,
+    readonly detail?: unknown,
+  ) {
+    super(`${tool}: ${code}: ${message}`);
+  }
+}
+
+/** The raw MCP side: one session to the world with one token. Faked in tests. */
+export interface WorldConnection {
+  callTool(name: string, args: Record<string, unknown>, timeoutMs: number): Promise<RawToolResult>;
+  listTools(): Promise<Array<{ name: string; inputSchema?: Record<string, unknown> }>>;
+  close(): Promise<void>;
+}
+
+export interface RawToolResult {
+  structuredContent?: unknown;
+  content?: unknown;
+  isError?: boolean;
+}
+
+export interface CallOptions {
+  /** Required for a mutating tool; sent as `idempotency_key`. */
+  idempotencyKey?: string;
+  /** Total time for this call including 503 retries. Default 30 s. */
+  budgetMs?: number;
+  /** One attempt's timeout. Default: what is left of the budget. */
+  attemptTimeoutMs?: number;
+}
+
+export interface WorldCallEvent {
+  role: WorldAccess["role"];
+  tool: string;
+  outcome: string;
+  attempts: number;
+  ms: number;
+  idempotency_key?: string;
+}
+
+export interface WorldClient {
+  readonly role: WorldAccess["role"];
+  call(tool: string, args?: Record<string, unknown>, opts?: CallOptions): Promise<Record<string, unknown>>;
+  /** The world's tool list with input schemas (cached after the first call). */
+  listTools(): Promise<Array<{ name: string; inputSchema?: Record<string, unknown> }>>;
+  close(): Promise<void>;
+}
+
+/** DEFAULT: pauses between 503 retries (then the last one repeats), all inside the budget. */
+export const RETRY_PAUSES_MS = [500, 1_000, 2_000, 4_000];
+/** DEFAULT: one world call may take up to 30 s in all, retries included. */
+export const DEFAULT_BUDGET_MS = 30_000;
+
+function parse(tool: string, r: RawToolResult): Record<string, unknown> {
+  let value: unknown = r.structuredContent;
+  let text: string | undefined;
+  if (value === undefined && Array.isArray(r.content)) {
+    text = (r.content.find((c: { type?: string }) => c?.type === "text") as { text?: string } | undefined)?.text;
+    if (text !== undefined) {
+      try {
+        value = JSON.parse(text);
+      } catch {
+        value = { text };
+      }
+    }
+  }
+  const obj = (typeof value === "object" && value !== null ? value : { value }) as Record<string, unknown>;
+  // A tool error can come as isError, or as a body {"error": {...}} (shapes are not documented).
+  const errObj = obj.error;
+  if (r.isError || (typeof errObj === "object" && errObj !== null)) {
+    const e = (typeof errObj === "object" && errObj !== null ? errObj : obj) as Record<string, unknown>;
+    const code =
+      (typeof e.code === "string" && e.code) ||
+      (typeof errObj === "string" && errObj) ||
+      (text && /^[a-z][a-z0-9_.]*$/.test(text.trim()) ? text.trim() : undefined) ||
+      "tool_error";
+    const message = typeof e.message === "string" ? e.message : (text ?? JSON.stringify(obj));
+    throw new WorldError(tool, code, message, obj);
+  }
+  return obj;
+}
+
+/**
+ * Is this a 503 (service temporarily down)? The world's 503 shape is not documented, so accept
+ * the likely ones: an error code such as `service_unavailable`/`unavailable`, a status 503 in
+ * the error body, or "503" in a transport error (HTTP 503 from the server).
+ */
+export function is503(err: unknown): boolean {
+  if (err instanceof WorldError) {
+    if (["service_unavailable", "unavailable", "temporarily_unavailable", "http_503", "503"].includes(err.code)) {
+      return true;
+    }
+    const d = err.detail as Record<string, unknown> | undefined;
+    const e = (d?.error ?? d) as Record<string, unknown> | undefined;
+    if (e && (e.status === 503 || e.http_status === 503 || e.status_code === 503)) return true;
+    // Only a code-less error may be judged by its text (an id like "T-503" must not count).
+    return err.code === "tool_error" && /\b503 service unavailable\b|\bhttp 503\b|^503\b/i.test(err.message);
+  }
+  return /\bHTTP 503\b|\b503 Service Unavailable\b|\bstatus 503\b|\(503\)/i.test(String(err));
+}
+
+export interface WorldClientOptions {
+  access: WorldAccess;
+  connect: (access: WorldAccess) => Promise<WorldConnection>;
+  logger: Logger;
+  /** Extra fields for every world_call log event (e.g. order_id, request_id). */
+  context?: Record<string, unknown>;
+  onCall?: (e: WorldCallEvent & { args: Record<string, unknown> }) => void;
+  retryPausesMs?: number[];
+  now?: () => number;
+}
+
+export function createWorldClient(opts: WorldClientOptions): WorldClient {
+  const { access, logger } = opts;
+  const pauses = opts.retryPausesMs ?? RETRY_PAUSES_MS;
+  const now = opts.now ?? Date.now;
+  let conn: Promise<WorldConnection> | undefined;
+  let tools: Promise<Array<{ name: string; inputSchema?: Record<string, unknown> }>> | undefined;
+
+  const connection = () => {
+    if (!conn) {
+      const p = opts.connect(access);
+      conn = p;
+      p.catch(() => {
+        if (conn === p) conn = undefined;
+      });
+    }
+    return conn;
+  };
+
+  return {
+    role: access.role,
+
+    async call(tool, args = {}, o = {}) {
+      const sent = { ...args };
+      if (MUTATING_TOOLS.has(tool)) {
+        if (!o.idempotencyKey) throw new Error(`${tool} changes something and needs an idempotency key`);
+        sent.idempotency_key = o.idempotencyKey;
+      }
+      const budget = o.budgetMs ?? DEFAULT_BUDGET_MS;
+      const started = now();
+      let attempts = 0;
+      const finish = (outcome: string) => {
+        const e: WorldCallEvent = { role: access.role, tool, outcome, attempts, ms: now() - started };
+        if (o.idempotencyKey) e.idempotency_key = o.idempotencyKey;
+        logger.event("world_call", { ...opts.context, ...e });
+        opts.onCall?.({ ...e, args: sent });
+      };
+
+      for (;;) {
+        attempts++;
+        const left = budget - (now() - started);
+        try {
+          const c = await connection();
+          const result = parse(tool, await c.callTool(tool, sent, Math.max(1_000, Math.min(o.attemptTimeoutMs ?? left, left))));
+          finish("ok");
+          return result;
+        } catch (err) {
+          const pause = pauses[Math.min(attempts - 1, pauses.length - 1)] ?? 1_000;
+          const leftAfterPause = budget - (now() - started) - pause;
+          if (is503(err) && leftAfterPause > 1_000) {
+            logger.event("world_retry_503", { ...opts.context, role: access.role, tool, attempt: attempts, pause_ms: pause });
+            if (!(err instanceof WorldError)) conn = undefined; // transport-level 503: new session
+            await new Promise((r) => setTimeout(r, pause));
+            continue;
+          }
+          if (!(err instanceof WorldError)) conn = undefined; // network trouble: reconnect next time
+          finish(err instanceof WorldError ? `error:${err.code}` : `failed:${String(err).slice(0, 200)}`);
+          throw err;
+        }
+      }
+    },
+
+    listTools() {
+      if (!tools) {
+        const p = connection().then((c) => c.listTools());
+        tools = p;
+        p.catch(() => {
+          if (tools === p) tools = undefined;
+        });
+      }
+      return tools;
+    },
+
+    async close() {
+      const c = conn;
+      conn = undefined;
+      if (c) await (await c.catch(() => undefined))?.close();
+    },
+  };
+}
+
+/** The real connection: MCP over Streamable HTTP to world.mcp_url with `Bearer <token>`. */
+export async function connectWorld(access: WorldAccess): Promise<WorldConnection> {
+  const transport = new StreamableHTTPClientTransport(new URL(access.mcpUrl), {
+    requestInit: { headers: { Authorization: `Bearer ${access.token}` } },
+  });
+  const client = new Client({ name: "halden-delivery-harness", version: "0.1.0" });
+  await client.connect(transport);
+  return {
+    async callTool(name, args, timeoutMs) {
+      return (await client.callTool({ name, arguments: args }, undefined, { timeout: timeoutMs })) as RawToolResult;
+    },
+    async listTools() {
+      const r = await client.listTools(undefined, { timeout: 60_000 });
+      return r.tools.map((t) => ({ name: t.name, inputSchema: t.inputSchema as Record<string, unknown> }));
+    },
+    async close() {
+      await client.close().catch(() => {});
+    },
+  };
+}

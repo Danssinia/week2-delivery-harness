@@ -3,11 +3,13 @@
  * until Ctrl+C. Refuses to start without SIMHOURS_RELAY_KEY.
  */
 import { ConfigError, loadConfig } from "./config.js";
+import { createBuildJob } from "./build-job.js";
 import { createDeliver } from "./deliver.js";
 import { createFrontDoor } from "./front-door.js";
 import { fileLogger } from "./log.js";
 import { openMemory } from "./memory.js";
 import { createOrderFlow } from "./order-flow.js";
+import { connectWorld } from "./world-client.js";
 import { connectRelay, ReconnectingRelay } from "./relay.js";
 import { createItemHandler, RelayLoop, rememberReplies } from "./relay-loop.js";
 
@@ -26,7 +28,8 @@ async function main() {
   const logger = fileLogger(config.logDir);
   const memory = openMemory(config.dbPath);
   logger.event("memory_opened", { path: config.dbPath });
-  const orders = createOrderFlow({ memory, logger });
+  const buildJob = createBuildJob({ memory, logger, connect: connectWorld });
+  const orders = createOrderFlow({ memory, logger, buildJob, connect: connectWorld });
   const deliver = createDeliver({ memory, logger });
   const relay = new ReconnectingRelay(
     () => connectRelay(config.relayUrl, config.relayKey),

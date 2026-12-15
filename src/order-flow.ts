@@ -21,6 +21,7 @@
 import { ToolError, type ToolHandler } from "./front-door.js";
 import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
+import { createWorldClient, type WorldClient, type WorldConnection } from "./world-client.js";
 
 export const ORDER_STATES = ["queued", "discovering", "building", "testing", "deploying", "live", "failed"] as const;
 export type OrderState = (typeof ORDER_STATES)[number];
@@ -68,11 +69,11 @@ export interface BuildContext {
 export type BuildJob = (ctx: BuildContext) => Promise<void>;
 
 /**
- * Until ticket 06 fills it in, the job for a real (https) world does no world calls and ends
- * `failed`, so order_status never claims a release that was not made.
+ * Used only when no build job is given (tests). The real one is src/build-job.ts. It does no
+ * world calls and ends `failed`, so order_status never claims a release that was not made.
  */
 export const stubBuildJob: BuildJob = async ({ setState }) => {
-  setState("failed", { stage: "build", note: "build job not implemented yet (ticket 06)" });
+  setState("failed", { stage: "build", note: "no build job configured" });
 };
 
 /**
@@ -85,6 +86,8 @@ export interface OrderFlowOptions {
   memory: Memory;
   logger: Logger;
   buildJob?: BuildJob;
+  /** Opens a world session for a token; needed for `appClient`. */
+  connect?: (access: WorldAccess) => Promise<WorldConnection>;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -132,6 +135,7 @@ export function createOrderFlow(opts: OrderFlowOptions) {
   const { memory, logger } = opts;
   const buildJob = opts.buildJob ?? stubBuildJob;
   const jobs = new Set<Promise<void>>();
+  const appClients = new Map<string, { token: string; client: WorldClient }>();
 
   const loadOrder = (orderId: string) => memory.get<OrderRecord>("order", orderId);
 
@@ -245,6 +249,19 @@ export function createOrderFlow(opts: OrderFlowOptions) {
     appAccess(productId: string): WorldAccess | undefined {
       const access = memory.get<WorldAccess>("world_access.app", productId);
       return access?.role === "app" ? access : undefined;
+    },
+    /**
+     * The refund desk's world client: built from the app token only, one per product. There is
+     * no way to get a factory-token client from here.
+     */
+    appClient(productId: string): WorldClient | undefined {
+      const access = memory.get<WorldAccess>("world_access.app", productId);
+      if (access?.role !== "app" || !opts.connect) return undefined;
+      const cached = appClients.get(productId);
+      if (cached && cached.token === access.token) return cached.client;
+      const client = createWorldClient({ access, connect: opts.connect, logger, context: { product_id: productId } });
+      appClients.set(productId, { token: access.token, client });
+      return client;
     },
     /** Resolves when no background job is running (for tests and shutdown). */
     async idle(): Promise<void> {
