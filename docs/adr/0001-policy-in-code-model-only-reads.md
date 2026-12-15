@@ -1,0 +1,3 @@
+# Refund decisions in plain code; a model only reads the customer's message
+
+The interim allows a model to answer each delivery directly, but the client's complaint was two refund bots that "refunded things our policy says not to". So rules R1–R12, date arithmetic and every amount are plain code, and a model is used only to read what a customer's message says (order number, what they want, defect, injury or legal flags). This follows the brief: "Date arithmetic and refund amounts do not [need a model]; reading what a customer wants often does." The model's reading is treated as data; it never decides an amount or an action on its own.
