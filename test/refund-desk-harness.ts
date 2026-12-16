@@ -1,0 +1,57 @@
+/** The refund desk behind `deliver`, on the fake world, for seam-1 tests. */
+import { createDeliver, type DeliveryRecord } from "../src/deliver.js";
+import { memoryLogger } from "../src/log.js";
+import { openMemory } from "../src/memory.js";
+import type { WorldAccess } from "../src/order-flow.js";
+import { createRefundDesk } from "../src/refund-desk.js";
+import { createTicketReader, type ReaderResult } from "../src/ticket-reader.js";
+import { createWorldClient } from "../src/world-client.js";
+import { APP_TOKEN, FakeWorld, type FakeOrder } from "./fake-world.js";
+
+export const RUN = "run-A";
+export const NOW = "2026-12-14T08:00:00-05:00";
+const app: WorldAccess = { role: "app", mcpUrl: "https://world.example/mcp", token: APP_TOKEN };
+
+export const E1_ORDER: FakeOrder = {
+  order_id: "HT-10421",
+  customer_id: "C-1",
+  email: "ana@example.com",
+  delivered_at: "2026-12-01",
+  shipping_fee: 695,
+  lines: [
+    { line_id: "L1", name: "Ridge Rain Jacket", paid: 18000 },
+    { line_id: "L2", name: "Merino Hiking Socks", paid: 2400 },
+  ],
+};
+
+export function setup(opts: { reader?: (text: string) => ReaderResult } = {}) {
+  const world = new FakeWorld();
+  const memory = openMemory(":memory:");
+  const log = memoryLogger();
+  const client = createWorldClient({ access: app, connect: world.connect, logger: log.logger, retryPausesMs: [1] });
+  const reader = opts.reader
+    ? { read: async (r: { text: string }) => opts.reader!(r.text) }
+    : createTicketReader({ models: [], memory, logger: log.logger });
+  const handlers = createRefundDesk({ memory, logger: log.logger, reader, client: () => client });
+  const deliver = createDeliver({ memory, logger: log.logger, handlers });
+  let n = 0;
+  const send = async (ticketId: string, orderId: string | undefined, over: Record<string, unknown> = {}) =>
+    deliver(
+      {
+        product_id: "ord-1",
+        request_id: `req-${++n}`,
+        kind: "ticket.created",
+        virtual_now: NOW,
+        payload: orderId ? { ticket_id: ticketId, order_id: orderId } : { ticket_id: ticketId },
+        ...over,
+      },
+      { runId: RUN },
+    );
+  const ticket = (id: string, text: string, order: FakeOrder | undefined, email?: string) => {
+    world.halden.tickets[id] = { text, email: email ?? order?.email };
+    if (order) world.halden.orders.push(order);
+  };
+  const deliveries = () => log.deliveries as unknown as DeliveryRecord[];
+  return { world, memory, log, send, ticket, deliveries, h: world.halden };
+}
+

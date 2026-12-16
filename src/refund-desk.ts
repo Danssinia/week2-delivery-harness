@@ -24,6 +24,13 @@
  * - Anything the desk cannot settle safely (an order shape it does not understand, a tool it
  *   lacks, a failed call) ends with an internal note and `with_person`. No money moves on a guess.
  * - Replies (Ivy): plain and short, name the rule, sign "Halden Trail Support".
+ * - Outcomes (spec, Further Notes DEFAULTs): refund → solved; gift store credit (payments_credit)
+ *   → solved; R2's offer of credit or an exchange → no money, waiting_on_customer; R3 →
+ *   payments_replacement and a free payments_label → solved, or out_of_stock → the full refund
+ *   with the shipping fee → solved; decline → reply naming the rule, solved; R9 → ask, nothing
+ *   else, waiting_on_customer; a person (R11, an unclear reading, anything unsure) → internal note,
+ *   with_person, no reply. A refund or credit above the approval limit waits for ticket 15: note
+ *   and with_person, no money.
  */
 import { createHash } from "node:crypto";
 import type { Delivery, DeliveryHandlers, DeliveryTools, HandlerResult } from "./deliver.js";
@@ -425,6 +432,46 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
       }
     }
 
+    /**
+     * R3: a replacement first, with a free label (R5). DEFAULT: both straight away, then solved.
+     * Out of stock → the fallback refund in full, with the shipping fee (D17, D19), then solved.
+     */
+    async function replace(dec: Decision, order: OrderView): Promise<{ summary: string; worldStatus: TicketDecisionRecord["status"] }> {
+      const fallback = dec.fallback_refund!;
+      const items = fallback.lines;
+      let outOfStock = false;
+      for (const l of items) {
+        try {
+          const r = await call("payments_replacement", { order_id: order.order_id, line_id: l.line_id, part_id: l.part_id }, lineKey(l, "replacement"), ["part_id"]);
+          if (r.out_of_stock === true || r.status === "out_of_stock") outOfStock = true;
+          else done.push(`replacement for ${l.line_id}`);
+        } catch (err) {
+          if (err instanceof WorldError && /out_of_stock/.test(err.code)) outOfStock = true;
+          else throw err;
+        }
+        if (outOfStock) break;
+      }
+      if (outOfStock) {
+        logger.event("refund_desk_out_of_stock", { ...ctx, order_id: order.order_id, fallback_cents: fallback.total_cents });
+        if (fallback.approval_needed) {
+          await note("approval", `Replacement out of stock; the full refund of ${dollars(fallback.total_cents)} needs approval in #${APPROVAL_CHANNEL} (R3, R10).`);
+          await setStatus("with_person");
+          return { summary: `replacement out of stock; refund of ${dollars(fallback.total_cents)} needs approval (R10); handed to a person, no money moved`, worldStatus: "with_person" };
+        }
+        await payRefund(fallback.lines, fallback.shipping_refund_cents, order.order_id);
+        await reply("replacement-refund", replyText(`We're sorry, ${names(order, items)} is out of stock, so we have refunded ${dollars(fallback.total_cents)} in full, including the original shipping fee, to your original payment method.`, dec, fallback.rules));
+        await setStatus("solved");
+        return { summary: `replacement out of stock: refunded ${dollars(fallback.total_cents)} in full (${fallback.rules.join(", ")}); replied; solved`, worldStatus: "solved" };
+      }
+      for (const l of items) {
+        await call("payments_label", { order_id: order.order_id, line_id: l.line_id, free: true }, lineKey(l, "label"), ["line_id", "free"]);
+        done.push(`free label for ${l.line_id}`);
+      }
+      await reply("replacement", replyText(`We're sorry about ${names(order, items)}. We are sending a replacement, and a free return label for the faulty one.`, dec));
+      await setStatus("solved");
+      return { summary: `replacement sent with a free label (${dec.rules.join(", ")}); replied; solved`, worldStatus: "solved" };
+    }
+
     async function act(dec: Decision, order: OrderView | null): Promise<{ summary: string; worldStatus: TicketDecisionRecord["status"] }> {
       const money = (m: Money) => `${dollars(m.total_cents)} (${m.lines.map((l) => `${l.part_id ? `${l.line_id}/${l.part_id}` : l.line_id} ${l.amount_cents}`).join(", ")}${m.shipping_refund_cents ? `, shipping ${m.shipping_refund_cents}` : ""})`;
       if (dec.approval_needed) {
@@ -445,11 +492,36 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
           await setStatus("with_person");
           return { summary: `handed to a person: ${dec.reason}`, worldStatus: "with_person" };
         }
-        default: {
-          // Ticket 14 carries out the other outcomes. Until then a person takes them, no money moves.
-          await note("person", `Policy decision: ${dec.kind}. ${dec.reason} The refund desk does not carry this out yet.`);
-          await setStatus("with_person");
-          return { summary: `decision ${dec.kind} handed to a person (not carried out yet)`, worldStatus: "with_person" };
+        case "credit": {
+          // R8: a gift recipient gets store credit only.
+          for (const l of dec.lines) {
+            if (l.amount_cents <= 0) continue;
+            await call("payments_credit", { order_id: order!.order_id, line_id: l.line_id, amount_cents: l.amount_cents, part_id: l.part_id }, lineKey(l, "credit"), ["part_id", "line_id"]);
+            done.push(`credited ${l.amount_cents} on ${l.part_id ? `${l.line_id}/${l.part_id}` : l.line_id}`);
+          }
+          await reply("credit", replyText(`We have issued ${dollars(dec.total_cents)} in store credit for ${names(order, dec.lines)}.`, dec));
+          await setStatus("solved");
+          return { summary: `store credit ${money(dec)}; replied; solved`, worldStatus: "solved" };
+        }
+        case "credit_or_exchange": {
+          // R2: an offer, no money yet. DEFAULT: waiting_on_customer; the choice comes as a new delivery.
+          memory.put("pending_offer", runKey(d.run_id, ticketId), { ticket_id: ticketId, order_id: order!.order_id, lines: dec.lines, total_cents: dec.total_cents, rules: dec.rules, policy_version: dec.policy_version });
+          await reply("offer", replyText(`We can't refund ${names(order, dec.lines)} now, but we can offer ${dollars(dec.total_cents)} in store credit or an exchange. Please reply with which you prefer.`, dec));
+          await setStatus("waiting_on_customer");
+          return { summary: `offered store credit ${money(dec)} or an exchange; replied; waiting_on_customer`, worldStatus: "waiting_on_customer" };
+        }
+        case "replacement":
+          return await replace(dec, order!);
+        case "decline": {
+          await reply("decline", replyText(`We're sorry, we can't accept the return of ${names(order, record?.items ?? [])}. ${dec.reason.replace(/\s*\((R\d+(, R\d+)*)\)\.?$/, ".")}`, dec));
+          await setStatus("solved");
+          return { summary: `declined (${dec.rules.join(", ")}); replied; solved`, worldStatus: "solved" };
+        }
+        case "ask_identification": {
+          // R9: ask, and take no other action.
+          await reply("ask-id", replyText("To help with your return, please reply with your order number or the email address used for the order.", dec));
+          await setStatus("waiting_on_customer");
+          return { summary: "asked for the order number or the order's email (R9); waiting_on_customer", worldStatus: "waiting_on_customer" };
         }
       }
     }
