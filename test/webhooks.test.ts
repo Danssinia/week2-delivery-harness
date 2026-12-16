@@ -207,3 +207,55 @@ describe("webhook items over the relay", () => {
     expect(noId).toMatchObject({ ok: true, ev: { webhookId: "approval.decided:AP-1" } });
   });
 });
+
+describe("webhook items read tolerantly; the approval request fits the real schema (run-2 fix 5)", () => {
+  const envelope = { type: "approval.decided", timestamp: "2026-12-14T08:20:00-05:00", data: { approval_id: "AP-1", subject: "x", amount: 41200, decision: "approved", by: "tomas" } };
+  const base = { message_id: "msg-x", run_id: RUN, kind: "webhook", sent_at: new Date().toISOString() };
+
+  it.each([
+    ["args", { ...base, args: envelope }],
+    ["payload", { ...base, payload: envelope }],
+    ["body as a JSON string", { ...base, body: JSON.stringify(envelope) }],
+    ["args.payload (one level down)", { ...base, args: { payload: envelope, headers: { "webhook-id": "wh-9" } } }],
+    ["args.body as a JSON string", { ...base, args: { body: JSON.stringify(envelope) } }],
+  ])("the guide's {type, timestamp, data} under %s", (_where, raw) => {
+    const p = parseWebhookItem(parseInboxItem(raw as Record<string, unknown>)!);
+    expect(p.ok).toBe(true);
+    if (p.ok) expect(p.ev).toMatchObject({ type: "approval.decided", timestamp: "2026-12-14T08:20:00-05:00", data: { approval_id: "AP-1", decision: "approved", by: "tomas" } });
+  });
+
+  it("the webhook id under args.headers is used", () => {
+    const p = parseWebhookItem(parseInboxItem({ ...base, args: { payload: envelope, headers: { "webhook-id": "wh-9" } } })!);
+    expect(p.ok && p.ev.webhookId).toBe("wh-9");
+  });
+
+  it("the first webhook of a run is logged whole, once", async () => {
+    const s = await e2();
+    await s.handle(approved("wh-1"));
+    await s.handle(settled("wh-2"));
+    const first = s.log.events.filter((e) => e.event === "webhook_first_seen");
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ type: "approval.decided", item: { webhook_id: "wh-1", body: { type: "approval.decided" } } });
+  });
+
+  it.each([["approve"], ["Approved"], ["yes"]])("decision %s counts as approved", async (word) => {
+    const s = await e2();
+    await s.handle(approved("wh-1", "AP-1", word));
+    expect(s.h.refunds).toHaveLength(1);
+  });
+
+  it("decision 'denied' counts as rejected: no money, with_person", async () => {
+    const s = await e2();
+    await s.handle(approved("wh-1", "AP-1", "denied"));
+    expect(s.h.refunds).toEqual([]);
+    expect(s.h.statuses).toEqual([{ ticket_id: "T-2", status: "with_person" }]);
+  });
+
+  it("teamchat_request_approval gets exactly the real schema's fields (no summary)", async () => {
+    const s = await e2();
+    const call = s.world.callsTo("teamchat_request_approval")[0]!;
+    expect(Object.keys(call.args).sort()).toEqual(["amount", "channel", "idempotency_key", "reason", "subject"]);
+    expect(call.args).toMatchObject({ channel: "refund-approvals", amount: 41200 });
+    expect(String(call.args.subject).length).toBeLessThanOrEqual(200);
+  });
+});

@@ -50,12 +50,25 @@ export function parseWebhookItem(item: InboxItem): ParsedWebhook {
   ];
   let body: Record<string, unknown> | undefined;
   let where = "";
+  const isEnvelope = (o: Record<string, unknown> | undefined) => Boolean(o && typeof o.type === "string" && o.type.includes(".") && isObj(asObject(o.data)));
   for (const [name, v] of candidates) {
     const o = asObject(v);
-    if (o && typeof o.type === "string" && o.type.includes(".") && isObj(asObject(o.data))) {
+    if (isEnvelope(o)) {
       body = o;
       where = name;
       break;
+    }
+    // One level down too: e.g. {args: {payload: {type, data}}} or {payload: {body: "…json…"}}.
+    if (o && name !== "item") {
+      for (const inner of ["body", "payload", "event", "webhook", "data"]) {
+        const io = asObject(o[inner]);
+        if (isEnvelope(io)) {
+          body = io;
+          where = `${name}.${inner}`;
+          break;
+        }
+      }
+      if (body) break;
     }
   }
   if (!body) return { ok: false, why: "no {type, data} envelope found in the item" };
@@ -63,7 +76,7 @@ export function parseWebhookItem(item: InboxItem): ParsedWebhook {
   const data = asObject(body.data)!;
   const type = body.type as string;
 
-  const headers = asObject(raw.headers) ?? {};
+  const headers = asObject(raw.headers) ?? asObject(asObject(raw.args)?.headers) ?? asObject(asObject(raw.payload)?.headers) ?? {};
   let webhookId = str(raw.webhook_id) ?? str(headers["webhook-id"]) ?? str(headers["Webhook-Id"]);
   if (!webhookId) {
     webhookId = str(raw.id) ?? str(body.id) ?? str(body.webhook_id);
@@ -103,6 +116,11 @@ export function createWebhookHandler(o: WebhookHandlerOptions): WebhookHandler {
       return { output: {} };
     }
     const { ev, guesses } = parsed;
+    // Run-2 fix 5: no real webhook has been seen yet; the first one of each run is logged whole.
+    if (!memory.get("webhook_first_seen", runKey(ev.runId, "first"))) {
+      memory.put("webhook_first_seen", runKey(ev.runId, "first"), { message_id: item.messageId, at: new Date().toISOString() });
+      logger.event("webhook_first_seen", { message_id: item.messageId, run_id: ev.runId ?? null, type: ev.type, guesses, item: maskSecrets(item.raw) });
+    }
     const ids = {
       message_id: item.messageId,
       run_id: ev.runId ?? null,

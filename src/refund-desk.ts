@@ -869,7 +869,7 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
       const key = lineKey(m.lines[0] ?? { line_id: "ticket" }, "approval");
       const r = await call(
         "teamchat_request_approval",
-        { channel: APPROVAL_CHANNEL, subject, amount: m.total_cents, reason: why, summary: `${names(order, m.lines)}: ${moneyText(m)}. ${dec.reason}` },
+        { channel: APPROVAL_CHANNEL, subject: subject.slice(0, 200), amount: m.total_cents, reason: why.slice(0, 2000), summary: `${names(order, m.lines)}: ${moneyText(m)}. ${dec.reason}` },
         key,
         ["summary"],
       );
@@ -1043,10 +1043,22 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
    * Rejected → no money, an internal note, with_person (DEFAULT D7). Unknown → logged, no action.
    * A second decision for the same approval changes nothing.
    */
+  /** The guide's `decision` ("approved" / "rejected"), and likely spellings of it (run-2 fix 5: not seen yet). */
+  function decisionOf(data: Record<string, unknown>): "approved" | "rejected" | string | undefined {
+    const v = data.decision ?? data.status ?? data.outcome ?? data.approved;
+    if (v === true) return "approved";
+    if (v === false) return "rejected";
+    const t = str(v)?.trim().toLowerCase();
+    if (!t) return undefined;
+    if (/^(approved?|accept(ed)?|yes|ok|granted|allow(ed)?)$/.test(t)) return "approved";
+    if (/^(rejected?|den(y|ied)|declined?|refused?|no)$/.test(t)) return "rejected";
+    return t;
+  }
+
   async function approvalDecided(ev: WebhookEvent): Promise<WebhookOutcome> {
     const calls: WorldCallRecord[] = [];
     const approvalId = str(ev.data.approval_id);
-    const decision = str(ev.data.decision);
+    const decision = decisionOf(ev.data);
     const base = { run_id: ev.runId ?? null, webhook_id: ev.webhookId, approval_id: approvalId ?? null, decision: decision ?? null };
     if (!approvalId && !str(ev.data.subject)) return { outcome: "malformed", detail: "no approval_id", world_calls: calls };
 
