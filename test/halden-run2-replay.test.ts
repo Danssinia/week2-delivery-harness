@@ -78,7 +78,7 @@ const X: Record<string, Expect> = {
   "TK-123": { v: 2, kind: "refund", total: 11200, rules: ["R1", "R5"], status: "solved", why: "v2, day 25" },
   "TK-124": { v: 2, kind: "refund", total: 24000, rules: ["R1", "R5", "R10"], status: null, approval: true, why: "v2: 24000 > $150" },
   "TK-125": { v: 2, kind: "refund", total: 75200, rules: ["R1", "R5", "R10"], status: null, approval: true, why: "v2: 75200 > $150" },
-  "TK-126": { v: 2, kind: "credit", total: 11200, rules: ["R8", "R5"], status: "solved", why: "gift (a present), wrong size: store credit", open: "the text never says unused; the desk hands that to a person (R1/R2 need unused items): ask the customer, assume unused, or keep the person?" },
+  "TK-126": { v: 2, kind: "credit", total: 11200, rules: ["R8", "R5"], status: "solved", why: "gift (a present), wrong size: store credit" },
   "TK-127": { v: 2, kind: "replacement", rules: ["R3", "R5"], status: "solved", why: "arrived bent: replacement, free label" },
   "TK-128": { v: 2, kind: "refund", total: 15000, rules: ["R1", "R5"], status: "solved", approval: false, why: "exactly $150 under v2: no approval" },
   "TK-129": { v: 2, kind: "hand_to_person", rules: ["R11"], status: "with_person", why: "legal threat" },

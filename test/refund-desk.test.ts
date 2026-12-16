@@ -136,8 +136,13 @@ describe("reader facts → policy facts", () => {
     expect(hasComplaint("still unopened in the original packaging")).toBe(false);
   });
 
-  it("an unclear condition on a changed mind goes to a person", () => {
-    expect(mapReading(facts({ condition: "unclear" }), "changed my mind")).toMatchObject({ ok: false });
+  it("no condition given and no complaint → unused (brief E7; decision after run 2's TK-126)", () => {
+    expect(mapReading(facts({ condition: "unclear" }), "changed my mind")).toMatchObject({ ok: true, unused: true, notes: expect.arrayContaining(["no condition given and no complaint: counted as unused"]) });
+    expect(mapReading(facts({ reason: "wrong_size", condition: "unclear" }), "I received a down jacket as a present (order HO-126), wrong size. Can I get a refund?")).toMatchObject({ ok: true, unused: true });
+  });
+
+  it("no condition given and a complaint word → a person", () => {
+    expect(mapReading(facts({ condition: "unclear" }), "changed my mind, and there is a stain on it")).toMatchObject({ ok: false });
   });
 });
 

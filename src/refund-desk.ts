@@ -15,7 +15,7 @@
  *   `changed_mind` only when the text has no complaint word; with one, the reader already asked
  *   the model, so the ticket goes to a person: the $8 label fee is never charged on a guess.
  *   `other` goes to a person. On Halden Trail's error the condition does not matter; otherwise an
- *   unclear condition goes to a person.
+ *   unclear condition counts as unused when the text has no complaint word (E7), else a person.
  * - Every call that changes something carries `idempotencyKey(run, ticket, line, action)` (money)
  *   or `idempotencyKey(run, ticket, "ticket", action)` (reply, note, status), never request_id, so
  *   a re-sent ticket moves no money twice.
@@ -181,7 +181,8 @@ export interface TicketDecisionRecord {
 const COMPLAINT = /\b(broke|broken|break|breaks|crack|cracked|damag\w*|defect\w*|fault\w*|leak\w*|torn|tear|tears|ripped|rip|hole|holes|stain\w*|wrong|missing|not working|doesn'?t work|does not work|stopped working|problem|issue|faulty|malfunction\w*|dent\w*|scratch\w*|smell\w*|burn\w*|fell apart|falling apart|poor quality|unsafe|dangerous|complain\w*|disappoint\w*|faded|peel\w*)\b/i;
 
 export function hasComplaint(text: string): boolean {
-  return COMPLAINT.test(normalizeText(text));
+  // "wrong size" is the customer's choice (changed mind), not a problem with the item (TK-126).
+  return COMPLAINT.test(normalizeText(text).replace(/\bwrong size\b/g, " "));
 }
 
 type Mapped = { ok: true; reason: ReturnReason; unused: boolean; notes: string[] } | { ok: false; why: string };
@@ -216,7 +217,12 @@ export function mapReading(facts: TicketFacts, text: string): Mapped {
   if (haldenError) unused = true; // condition does not matter (R3 "worn or not", D23)
   else if (facts.condition === "unused") unused = true;
   else if (facts.condition === "used") unused = false;
-  else return { ok: false, why: "the message does not say whether the item is unused" };
+  else if (!hasComplaint(text)) {
+    // Decision (2026-12-16, after run 2's TK-126): no condition stated and no complaint words →
+    // unused, as brief E7 (a gift fleece, no condition given, store credit $82) expects.
+    unused = true;
+    notes.push("no condition given and no complaint: counted as unused");
+  } else return { ok: false, why: "the message does not say whether the item is unused, and it describes a problem" };
   return { ok: true, reason, unused, notes };
 }
 
