@@ -19,7 +19,8 @@ holiday change). A change order switches the setting. Nothing is rebuilt or rest
    `change_reported_live` (the world's answer, time after arrival). Each delivery record has its
    `served_by_version`.
 
-Which version decides a ticket (DEFAULT D5): the `virtual_now` of its `ticket.created`. Opened
+Which version decides a ticket (DEFAULT D5): when it was opened, the help desk's `ticket.created_at`
+(kept from the first read; a re-send comes later with a later `virtual_now`, run 1). Opened
 before the change → version 1, served as "1.0.0", even if it is served or re-sent after the switch.
 Opened at or after it → version 2, "1.1.0". Stored decisions and approvals already asked for keep
 their amounts. Deliveries are never paused: one that started before the write finishes with the
