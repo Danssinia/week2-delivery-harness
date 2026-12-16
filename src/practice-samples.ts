@@ -4,14 +4,21 @@
  * Read-only calls; best effort: nothing here can fail the build.
  *
  * Where ids come from (the guide gives no list tool for Halden Trail): ids written in `view`
- * (e.g. "HT-10421", "T-1001"), `helpdesk_search` when the world offers it, the ticket's own
- * order_id, and `payments_find_orders` with an email written in `view`.
+ * (e.g. "HT-10421", "T-1001"), `helpdesk_search` when the world offers it, then the ids Halden run
+ * 1 used (tickets TK-101…TK-140, orders HO-101…HO-140) and the brief's E1 order; the ticket's own
+ * `ticket.order_id` comes first for the order; last, `payments_find_orders {query}` with an email
+ * written in `view` (a real address: run 1 took "helpdesk@2.0.0", a version string, for one).
+ * Replies arrive unwrapped from `{status, replayed, response, tool}` by the world client.
  */
 import { maskSecrets, type Logger } from "./log.js";
 import type { WorldClient } from "./world-client.js";
 
 const ID = /\b[A-Z]{1,5}-\d{2,}\b/g;
-const EMAIL = /\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g;
+/** An email with a real domain (letters in the top level), so "helpdesk@2.0.0" is not one. */
+const EMAIL = /\b[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b/gi;
+/** Ids Halden run 1 used (2026-12-16), and the brief's E1 order: tried after any written in view. */
+export const KNOWN_TICKET_IDS = ["TK-101", "TK-131", "TK-110"];
+export const KNOWN_ORDER_IDS = ["HO-101", "HT-10421"];
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** Every string value under `v` whose key looks like `name` (e.g. "order_id"), first found first. */
@@ -20,7 +27,7 @@ function idsByKey(v: unknown, keys: RegExp, out: string[] = [], depth = 0): stri
   if (Array.isArray(v)) v.forEach((x) => idsByKey(x, keys, out, depth + 1));
   else if (isObj(v)) {
     for (const [k, x] of Object.entries(v)) {
-      if (keys.test(k) && (typeof x === "string" || typeof x === "number")) out.push(String(x));
+      if (keys.test(k) && ((typeof x === "string" && x.trim() !== "") || typeof x === "number")) out.push(String(x));
       else idsByKey(x, keys, out, depth + 1);
     }
   }
@@ -58,8 +65,8 @@ export async function samplePracticeShapes(o: SampleOptions): Promise<{ ticket: 
 
   const viewText = JSON.stringify(o.view);
   const written = [...new Set(viewText.match(ID) ?? [])];
-  const ticketIds = [...written];
-  const orderIds = [...written];
+  const ticketIds = [...written, ...KNOWN_TICKET_IDS];
+  const orderIds = [...written, ...KNOWN_ORDER_IDS];
 
   const search = await tryCall("helpdesk_search", { query: "return" });
   if (search) {
@@ -68,7 +75,7 @@ export async function samplePracticeShapes(o: SampleOptions): Promise<{ ticket: 
     orderIds.unshift(...idsByKey(search, /^order_id$/));
   }
 
-  for (const id of [...new Set(ticketIds)].slice(0, 4)) {
+  for (const id of [...new Set(ticketIds)].slice(0, 5)) {
     const t = await tryCall("helpdesk_get_ticket", { ticket_id: id });
     if (!t) continue;
     logger.event("practice_sample", { ...ids, tool: "helpdesk_get_ticket", ticket_id: id, reply: maskSecrets(t) });
@@ -77,7 +84,7 @@ export async function samplePracticeShapes(o: SampleOptions): Promise<{ ticket: 
     break;
   }
 
-  for (const id of [...new Set(orderIds)].slice(0, 4)) {
+  for (const id of [...new Set(orderIds)].slice(0, 5)) {
     const order = await tryCall("payments_get_order", { order_id: id });
     if (!order) continue;
     logger.event("practice_sample", { ...ids, tool: "payments_get_order", order_id: id, reply: maskSecrets(order) });
@@ -87,7 +94,7 @@ export async function samplePracticeShapes(o: SampleOptions): Promise<{ ticket: 
 
   if (!got.order) {
     const email = (viewText.match(EMAIL) ?? [])[0];
-    const found = email ? await tryCall("payments_find_orders", { email }) : undefined;
+    const found = email ? await tryCall("payments_find_orders", { query: email }) : undefined;
     if (found) {
       logger.event("practice_sample", { ...ids, tool: "payments_find_orders", reply: maskSecrets(found) });
       const id = idsByKey(found, /^(order_id|id)$/)[0];
