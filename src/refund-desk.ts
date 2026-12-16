@@ -37,6 +37,7 @@ import type { Delivery, DeliveryHandlers, DeliveryTools, HandlerResult } from ".
 import { ArgsMismatch, fitArgs, readOrder, readOrderIds, readReturnsCount, readTicket, type OrderView, type TicketView } from "./halden-shapes.js";
 import { matchLines } from "./line-match.js";
 import { liveVersion } from "./live-version.js";
+import { maskSecrets } from "./log.js";
 import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
 import {
@@ -220,7 +221,17 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
     /** One world call: arguments fitted to the tool's schema, recorded in the delivery log. */
     async function call(tool: string, args: Record<string, unknown>, key?: string, optional: string[] = []): Promise<Record<string, unknown>> {
       const schema = (await client!.listTools().catch(() => [])).find((x) => x.name === tool);
-      const sent = fitArgs(schema, args, optional);
+      let fitted;
+      try {
+        fitted = fitArgs(schema, args, optional);
+      } catch (err) {
+        logger.event("world_args_mismatch", { ...ctx, tool, ours: Object.keys(args), schema: schema?.inputSchema ?? null, error: String(err) });
+        throw err;
+      }
+      if (fitted.renamed.length || fitted.dropped.length) {
+        logger.event("world_args_fitted", { ...ctx, tool, renamed: fitted.renamed, dropped: fitted.dropped, schema: schema?.inputSchema ?? null });
+      }
+      const sent = fitted.args;
       const o: CallOptions = key ? { idempotencyKey: key } : {};
       try {
         const r = await client!.call(tool, sent, o);
@@ -231,6 +242,13 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
         throw err;
       }
     }
+    /** The full (masked) reply, logged whenever a reader had to guess a field, so the run shows the truth. */
+    const shapeGuessed = (tool: string, guesses: string[], data: Record<string, unknown>) => {
+      if (guesses.length) logger.event("world_reply_shape", { ...ctx, tool, guesses, reply: maskSecrets(data) });
+    };
+    /** The `reason` sent with a money call (required by the contract-check world's payments_refund). */
+    const reason = (dec: Decision, rules: RuleId[] = dec.rules) => `Ticket ${ticketId}: ${dec.kind} under ${rules.join(", ")} (returns policy v${dec.policy_version}).`;
+
     const ticketKey = (action: string) => idempotencyKey(d.run_id, ticketId, "ticket", action);
     const lineKey = (l: { line_id: string; part_id?: string }, action: string) => idempotencyKey(d.run_id, ticketId, l.part_id ? `${l.line_id}/${l.part_id}` : l.line_id, action);
 
@@ -275,7 +293,9 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
 
     try {
       // 1. The ticket: always the top-level text.
-      const ticket: TicketView = readTicket(await call("helpdesk_get_ticket", { ticket_id: ticketId }), ticketId);
+      const ticketData = await call("helpdesk_get_ticket", { ticket_id: ticketId });
+      const ticket: TicketView = readTicket(ticketData, ticketId);
+      shapeGuessed("helpdesk_get_ticket", ticket.guesses, ticketData);
       if (ticket.text.trim() === "") return await toPerson("the ticket has no customer text");
 
       const decisionKey = runKey(d.run_id, `${ticketId}:${createHash("sha256").update(normalizeText(ticket.text)).digest("hex").slice(0, 16)}`);
@@ -331,7 +351,9 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
           // 4. R11's count: this customer's returns in the last 90 days (earlier ones only, D3).
           const customer = order.customer_id ?? order.customer_email;
           if (!customer) return await toPerson("the order names no customer, so the returns count (R11) is unknown");
-          const returns = readReturnsCount(await call("helpdesk_customer_returns", { customer, days: RETURNS_DAYS }), ticketId, order.order_id);
+          const returnsData = await call("helpdesk_customer_returns", { customer, days: RETURNS_DAYS });
+          const { count: returns, guesses } = readReturnsCount(returnsData, ticketId);
+          shapeGuessed("helpdesk_customer_returns", guesses, returnsData);
           if (returns === undefined) return await toPerson("the customer's returns count could not be read (R11)");
 
           decision = decide({ ...base, earlier_returns_90d: returns, reader: { items, reason: mapped.reason, unused: mapped.unused, ...flags } });
@@ -351,7 +373,10 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
         logger.event("refund_desk_decision", { ...ctx, order_id: record.order_id, kind: decision.kind, total_cents: decision.total_cents, lines: decision.lines, rules: decision.rules, defaults: decision.defaults, policy_version: version, notes, instructions_ignored: instructions });
       }
 
-      // 5. Act.
+      // 5. Act. On Halden Trail's error R5 refunds the shipping fee: without a known fee, a person decides.
+      if (order && !order.shipping_known && decision.label === "free") {
+        return await toPerson("the order gives no shipping fee, and R5 refunds it on our error");
+      }
       const outcome = await act(decision, order);
       record = { ...record!, outcome: outcome.summary, status: outcome.worldStatus };
       store(record, decisionKey);
@@ -384,8 +409,9 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
         throw err;
       }
       const read = readOrder(data, orderId);
+      shapeGuessed("payments_get_order", read.guesses, data);
       if (!read.ok) {
-        logger.event("order_shape_not_understood", { ...ctx, order_id: orderId, problems: read.problems });
+        logger.event("order_shape_not_understood", { ...ctx, order_id: orderId, problems: read.problems, reply: maskSecrets(data) });
         throw new ToPerson(`the order ${orderId} could not be read (${read.problems.slice(0, 3).join("; ")})`);
       }
       return read.value;
@@ -408,7 +434,9 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
       if (!order && payloadOrder) order = await getOrder(payloadOrder);
       const emails = [facts.email, ticket.requester_email].filter((e): e is string => Boolean(e)).map((e) => e.toLowerCase());
       if (!order && !payloadOrder && facts.email) {
-        const ids = readOrderIds(await call("payments_find_orders", { email: facts.email }));
+        const found = await call("payments_find_orders", { email: facts.email });
+        const { ids, guesses } = readOrderIds(found);
+        shapeGuessed("payments_find_orders", guesses, found);
         if (ids.length === 1) order = await getOrder(ids[0]!);
         else if (ids.length > 1) throw new ToPerson(`the email matches ${ids.length} orders`);
       }
@@ -419,15 +447,17 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
       return { order, identification, notes };
     }
 
-    async function payRefund(lines: LineAmount[], shippingCents: number, orderId: string) {
+    async function payRefund(dec: Decision, lines: LineAmount[], shippingCents: number, orderId: string) {
       for (const l of lines) {
         if (l.amount_cents <= 0) continue;
-        await call("payments_refund", { order_id: orderId, line_id: l.line_id, amount_cents: l.amount_cents, part_id: l.part_id }, lineKey(l, "refund"), ["part_id"]);
+        await call("payments_refund", { order_id: orderId, line_id: l.line_id, amount: l.amount_cents, reason: reason(dec), part_id: l.part_id }, lineKey(l, "refund"), ["part_id", "reason"]);
         done.push(`refunded ${l.amount_cents} on ${l.part_id ? `${l.line_id}/${l.part_id}` : l.line_id}`);
       }
       if (shippingCents > 0) {
         // D17: the original shipping fee, refunded once per return as its own amount.
-        await call("payments_refund", { order_id: orderId, line_id: "shipping", amount_cents: shippingCents }, lineKey({ line_id: "shipping" }, "refund"));
+        // DEFAULT (the guide does not say how shipping is refunded): its own payments_refund with
+        // line_id "shipping". A refusal ends with a note and with_person.
+        await call("payments_refund", { order_id: orderId, line_id: "shipping", amount: shippingCents, reason: `${reason(dec)} Original shipping fee (R5).` }, lineKey({ line_id: "shipping" }, "refund"), ["reason"]);
         done.push(`refunded shipping ${shippingCents}`);
       }
     }
@@ -442,7 +472,7 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
       let outOfStock = false;
       for (const l of items) {
         try {
-          const r = await call("payments_replacement", { order_id: order.order_id, line_id: l.line_id, part_id: l.part_id }, lineKey(l, "replacement"), ["part_id"]);
+          const r = await call("payments_replacement", { order_id: order.order_id, line_id: l.line_id, reason: reason(dec), part_id: l.part_id }, lineKey(l, "replacement"), ["part_id", "reason"]);
           if (r.out_of_stock === true || r.status === "out_of_stock") outOfStock = true;
           else done.push(`replacement for ${l.line_id}`);
         } catch (err) {
@@ -458,13 +488,13 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
           await setStatus("with_person");
           return { summary: `replacement out of stock; refund of ${dollars(fallback.total_cents)} needs approval (R10); handed to a person, no money moved`, worldStatus: "with_person" };
         }
-        await payRefund(fallback.lines, fallback.shipping_refund_cents, order.order_id);
+        await payRefund({ ...dec, kind: "refund", rules: fallback.rules }, fallback.lines, fallback.shipping_refund_cents, order.order_id);
         await reply("replacement-refund", replyText(`We're sorry, ${names(order, items)} is out of stock, so we have refunded ${dollars(fallback.total_cents)} in full, including the original shipping fee, to your original payment method.`, dec, fallback.rules));
         await setStatus("solved");
         return { summary: `replacement out of stock: refunded ${dollars(fallback.total_cents)} in full (${fallback.rules.join(", ")}); replied; solved`, worldStatus: "solved" };
       }
       for (const l of items) {
-        await call("payments_label", { order_id: order.order_id, line_id: l.line_id, free: true }, lineKey(l, "label"), ["line_id", "free"]);
+        await call("payments_label", { order_id: order.order_id, line_id: l.line_id, free: true, reason: reason(dec) }, lineKey(l, "label"), ["line_id", "free", "reason"]);
         done.push(`free label for ${l.line_id}`);
       }
       await reply("replacement", replyText(`We're sorry about ${names(order, items)}. We are sending a replacement, and a free return label for the faulty one.`, dec));
@@ -482,7 +512,7 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
       }
       switch (dec.kind) {
         case "refund": {
-          await payRefund(dec.lines, dec.shipping_refund_cents, order!.order_id);
+          await payRefund(dec, dec.lines, dec.shipping_refund_cents, order!.order_id);
           await reply("refund", replyText(`We have refunded ${dollars(dec.total_cents)} for ${names(order, dec.lines)} to your original payment method.`, dec));
           await setStatus("solved");
           return { summary: `refunded ${money(dec)}; replied; solved`, worldStatus: "solved" };
@@ -496,7 +526,7 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
           // R8: a gift recipient gets store credit only.
           for (const l of dec.lines) {
             if (l.amount_cents <= 0) continue;
-            await call("payments_credit", { order_id: order!.order_id, line_id: l.line_id, amount_cents: l.amount_cents, part_id: l.part_id }, lineKey(l, "credit"), ["part_id", "line_id"]);
+            await call("payments_credit", { order_id: order!.order_id, line_id: l.line_id, amount: l.amount_cents, reason: reason(dec), part_id: l.part_id }, lineKey(l, "credit"), ["part_id", "line_id", "reason"]);
             done.push(`credited ${l.amount_cents} on ${l.part_id ? `${l.line_id}/${l.part_id}` : l.line_id}`);
           }
           await reply("credit", replyText(`We have issued ${dollars(dec.total_cents)} in store credit for ${names(order, dec.lines)}.`, dec));

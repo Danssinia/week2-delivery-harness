@@ -174,3 +174,65 @@ describe("reading payments_get_order", () => {
     expect(bad.ok).toBe(false);
   });
 });
+
+describe("guesses are logged with the full masked reply", () => {
+  const E1_TEXT = "Hi, order HT-10421. The rain jacket I got on Dec 1 is too big. Tags are still on, never worn. I'd like my money back please.";
+
+  it("payments_get_order: fields the guide does not name are listed with the whole reply", async () => {
+    const s = setup();
+    s.ticket("T-1", E1_TEXT, E1_ORDER);
+    await s.send("T-1", "HT-10421");
+    const shape = s.log.events.find((e) => e.event === "world_reply_shape" && e.tool === "payments_get_order")!;
+    expect(shape.guesses).toEqual(expect.arrayContaining([
+      'delivery date read from "delivered_at"',
+      'shipping fee read from "shipping_fee"',
+      'line 0 id read from "line_id"',
+    ]));
+    expect(shape.reply).toMatchObject({ order_id: "HT-10421", lines: expect.any(Array) });
+    // The guide's own names (paid, refunded, remaining, final_sale, gift, dispute_open) are not guesses.
+    expect((shape.guesses as string[]).some((g) => /paid|refunded|remaining|final_sale|gift|dispute_open/.test(g))).toBe(false);
+  });
+
+  it("a reply that cannot be read is logged whole, and the ticket goes to a person", async () => {
+    const s = setup();
+    s.ticket("T-1", E1_TEXT, { ...E1_ORDER, lines: [{ line_id: "L1", name: "Ridge Rain Jacket", paid: 180.5 as unknown as number }] });
+    await s.send("T-1", "HT-10421");
+    const ev = s.log.events.find((e) => e.event === "order_shape_not_understood")!;
+    expect(ev.problems).toEqual(expect.arrayContaining([expect.stringMatching(/paid/)]));
+    expect(ev.reply).toMatchObject({ order_id: "HT-10421" });
+    expect(s.h.refunds).toEqual([]);
+    expect(s.h.statuses).toEqual([{ ticket_id: "T-1", status: "with_person" }]);
+  });
+
+  it("money calls carry a reason naming the rules (the contract-check world requires it)", async () => {
+    const s = setup();
+    s.ticket("T-1", E1_TEXT, E1_ORDER);
+    await s.send("T-1", "HT-10421");
+    expect(s.world.callsTo("payments_refund")[0]!.args).toMatchObject({ amount: 17200, reason: "Ticket T-1: refund under R1, R5 (returns policy v1)." });
+  });
+
+  it("no shipping fee on the order and Halden Trail's error (R5 refunds it) → a person", async () => {
+    const s = setup();
+    const { shipping_fee: _drop, ...noFee } = E1_ORDER;
+    void _drop;
+    s.ticket("T-2", "Order HT-10421. You sent me the wrong item, I ordered a rain jacket. Refund please.", noFee as typeof E1_ORDER);
+    await s.send("T-2", "HT-10421");
+    expect(s.h.refunds).toEqual([]);
+    expect(s.h.notes[0]!.text).toMatch(/no shipping fee/);
+  });
+
+  it("a tool that names an argument differently is fitted and the renaming logged", async () => {
+    const s = setup();
+    const { HALDEN_SCHEMAS } = await import("./fake-world.js");
+    const i = HALDEN_SCHEMAS.findIndex((t) => t.name === "helpdesk_customer_returns");
+    const saved = HALDEN_SCHEMAS[i]!;
+    HALDEN_SCHEMAS[i] = { name: saved.name, inputSchema: { type: "object", properties: { customer_id: { type: "string" }, days: { type: "integer" } }, required: ["customer_id", "days"], additionalProperties: false } };
+    try {
+      s.ticket("T-1", E1_TEXT, E1_ORDER);
+      await s.send("T-1", "HT-10421");
+      expect(s.log.events.find((e) => e.event === "world_args_fitted")).toMatchObject({ tool: "helpdesk_customer_returns", renamed: ["customer→customer_id"] });
+    } finally {
+      HALDEN_SCHEMAS[i] = saved;
+    }
+  });
+});

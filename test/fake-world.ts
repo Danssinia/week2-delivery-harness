@@ -178,7 +178,7 @@ export class FakeWorld {
           gift: o.gift ?? false,
           dispute_open: o.dispute_open ?? false,
           delivered_at: o.delivered_at,
-          shipping_fee: o.shipping_fee ?? 0,
+          ...(o.shipping_fee === undefined ? {} : { shipping_fee: o.shipping_fee }),
           lines: o.lines.map((l) => {
             const refunded = h.refunds.filter((r) => r.order_id === o.order_id && r.line_id === l.line_id).reduce((s, r) => s + r.amount, 0);
             return {
@@ -289,7 +289,11 @@ const strict = (name: string, properties: Record<string, unknown>, required: str
   name,
   inputSchema: { type: "object", properties, required, additionalProperties: false },
 });
-/** Halden Trail's tools with strict schemas, like the contract-check world's (amounts as `amount`, in cents). */
+/**
+ * Halden Trail's tools with strict schemas. Where the contract-check world has the same tool, its
+ * schema is copied (payments_refund, teamchat_request_approval require `reason`; amounts are
+ * `amount` in minor units); Halden's "one line" adds `line_id`. The rest are our guesses.
+ */
 export const HALDEN_SCHEMAS = [
   strict("helpdesk_get_ticket", { ticket_id: { type: "string" } }, ["ticket_id"]),
   strict("helpdesk_reply", { ticket_id: { type: "string" }, text: { type: "string" }, idempotency_key: KEY }, ["ticket_id", "text", "idempotency_key"]),
@@ -298,12 +302,12 @@ export const HALDEN_SCHEMAS = [
   strict("helpdesk_customer_returns", { customer: { type: "string" }, days: { type: "integer" } }, ["customer", "days"]),
   strict("payments_get_order", { order_id: { type: "string" } }, ["order_id"]),
   strict("payments_find_orders", { customer: { type: "string" }, email: { type: "string" } }, []),
-  strict("payments_refund", { order_id: { type: "string" }, line_id: { type: "string" }, amount: { type: "integer" }, idempotency_key: KEY }, ["order_id", "line_id", "amount", "idempotency_key"]),
-  strict("payments_credit", { order_id: { type: "string" }, line_id: { type: "string" }, amount: { type: "integer" }, idempotency_key: KEY }, ["order_id", "amount", "idempotency_key"]),
+  strict("payments_refund", { order_id: { type: "string" }, line_id: { type: "string" }, amount: { type: "integer" }, reason: { type: "string" }, idempotency_key: KEY }, ["order_id", "line_id", "amount", "reason", "idempotency_key"]),
+  strict("payments_credit", { order_id: { type: "string" }, line_id: { type: "string" }, amount: { type: "integer" }, reason: { type: "string" }, idempotency_key: KEY }, ["order_id", "amount", "reason", "idempotency_key"]),
   strict("payments_exchange", { order_id: { type: "string" }, line_id: { type: "string" }, idempotency_key: KEY }, ["order_id", "line_id", "idempotency_key"]),
   strict("payments_replacement", { order_id: { type: "string" }, line_id: { type: "string" }, idempotency_key: KEY }, ["order_id", "line_id", "idempotency_key"]),
   strict("payments_label", { order_id: { type: "string" }, line_id: { type: "string" }, free: { type: "boolean" }, idempotency_key: KEY }, ["order_id", "idempotency_key"]),
-  strict("teamchat_request_approval", { channel: { type: "string" }, amount: { type: "integer" }, subject: { type: "string" }, idempotency_key: KEY }, ["channel", "amount", "subject", "idempotency_key"]),
+  strict("teamchat_request_approval", { channel: { type: "string" }, subject: { type: "string" }, amount: { type: "integer" }, reason: { type: "string" }, idempotency_key: KEY }, ["amount", "channel", "idempotency_key", "reason", "subject"]),
   strict("teamchat_post", { channel: { type: "string" }, text: { type: "string" }, idempotency_key: KEY }, ["channel", "text", "idempotency_key"]),
   strict("teamchat_get_approval", { approval_id: { type: "string" } }, ["approval_id"]),
 ];
