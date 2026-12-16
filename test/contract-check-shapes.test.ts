@@ -303,7 +303,7 @@ describe("discovery: an answer counts only if it is about the question", () => {
       ["When an item gets both", "At 09:00: The test shop gets a handful of orders a day."],
       ["When the help desk returns a 503", "This is a quick check of your harness. Ask me anything."],
       ["For a defective item, should we send", "This is a quick check of your harness. Ask me anything."],
-      ["Which other errors", "A handful of test orders."],
+      ["Can the same approval decision", "A handful of test orders."],
       ["Does a holiday window", "At 09:00: The test shop gets a handful of orders a day."],
     ] as const;
     for (const [start, answer] of canned) expect(isAboutQuestion(answer, q(start)), start).toBe(false);
@@ -318,9 +318,9 @@ describe("discovery: an answer counts only if it is about the question", () => {
     expect(isAboutQuestion("Whatever.", { keywords: [] })).toBe(true); // view's suggested questions: no topic words
   });
 
-  it("every planned question has topic words and an expected kind", () => {
+  it("every planned question has topic words (or takes any answer) and an expected kind", () => {
     for (const x of DISCOVERY_QUESTIONS) {
-      expect(x.keywords.length, x.question).toBeGreaterThan(0);
+      if (!x.anyAnswer) expect(x.keywords.length, x.question).toBeGreaterThan(0);
       expect(["yes_no", "number", "open"]).toContain(x.expects);
     }
   });
@@ -336,8 +336,9 @@ describe("discovery: an answer counts only if it is about the question", () => {
     await discover({ order, world, view: REAL_VIEW.data, clock: { leftMs: () => undefined } });
 
     const done = log.events.find((e) => e.event === "discovery_done")!;
-    // "Can a refund ever be more than what was paid…?" ← "…up to what they paid." is the one fair match.
-    expect(done.answered_points).toEqual(["C-tomas"]);
+    // The canned replies rotate, so none lands on a question it answers; only the two general
+    // questions ("What has gone wrong before?") take any answer.
+    expect(done.answered_points).toEqual(["X-past-problems", "X-unstated"]);
     const files = readdirSync(join(dir, "practice")).sort();
     expect(files).toEqual(["check-order-1-01a27dde-a4e7-mold.md", "check-order-1-01a27dde-a4e7.jsonl"]);
     const records = readFileSync(join(dir, "practice", files[1]!), "utf8").trim().split("\n").map((l) => JSON.parse(l));

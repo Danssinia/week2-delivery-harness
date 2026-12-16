@@ -12,6 +12,11 @@
  * - no "Our default: ..." inside the question: the default lives in DISCOVERY_POINTS, our own notes;
  * - no person's name in the text, so a question can go to whoever view lists for that topic.
  * A point that needs several answers gets several short questions.
+ *
+ * After Halden run 1 (2026-12-16): questions that only ever got background chat or a repeat were
+ * cut; each person also gets "What has gone wrong with refunds before?" and "What must the
+ * software know that was not in the request?"; Ivy is asked about each return rule; Tomás about
+ * paying a refund twice; Sam about duplicate approval decisions. Run 1's discovery asked 34.
  */
 export type PersonId = "rosa" | "tomas" | "ivy" | "sam";
 
@@ -35,6 +40,13 @@ export interface DiscoveryQuestion {
   expects: "yes_no" | "number" | "open";
   /** The topic's key words (lower case, matched as parts of words). An answer naming one is about the question. */
   keywords: string[];
+  /**
+   * The policy rules whose restatement answers this question (Halden run 1: people often answer
+   * with a rule's text, e.g. "R5 Shipping. …"). A restated rule not listed here is not an answer.
+   */
+  rules?: string[];
+  /** Any usable answer counts, background lines included ("What has gone wrong before?"). */
+  anyAnswer?: boolean;
 }
 
 /** The longest a planned question may be (ask_person allows 500; short questions get clear answers). */
@@ -91,6 +103,26 @@ export const DISCOVERY_POINTS: DiscoveryPoint[] = [
     default: "R4 per item: the final-sale items (not defective) are declined, the normal items are decided as usual.",
   },
   {
+    id: "C-rules",
+    topic: "The return rules as Ivy states them (R1, R7, R8, R12)",
+    default: "The brief's rules as written; amounts in the D2 order.",
+  },
+  {
+    id: "X-repeat-refund",
+    topic: "A refund paid twice",
+    default: "Each refund is made once per order line, ever: our own record, then the order's refunded amount, then the idempotency key.",
+  },
+  {
+    id: "X-past-problems",
+    topic: "What has gone wrong with refunds before",
+    default: "Nothing known beyond the brief.",
+  },
+  {
+    id: "X-unstated",
+    topic: "What the software must know that was not in the request",
+    default: "Nothing beyond the request and the brief.",
+  },
+  {
     id: "C-ivy",
     topic: "Reply style",
     default: "Plain and short, name the clause, sign \"Halden Trail Support\".",
@@ -117,33 +149,47 @@ export const DISCOVERY_POINTS: DiscoveryPoint[] = [
   },
 ];
 
+/** The two questions every person gets (run-1 fix 8). */
+export const GENERAL_QUESTIONS = ["What has gone wrong with refunds before?", "What must the software know that was not in the request?"];
+
 export const DISCOVERY_QUESTIONS: DiscoveryQuestion[] = [
-  { point: "D1", person: "tomas", question: "When a refund comes to a fraction of a cent, such as $51.428, how do you round it?", expects: "number", keywords: ["round", "cent", "half", "nearest", "decimal"] },
-  { point: "D2", person: "tomas", question: "When an item gets both the 15% missing-parts deduction and the $8 label fee, which is taken first?", expects: "open", keywords: ["first", "before", "after", "15%", "label fee", "then"] },
-  { point: "D2", person: "ivy", question: "When one part of a kit is returned with pieces missing, is the 15% taken from that part's share of the kit price?", expects: "yes_no", keywords: ["kit", "share", "part", "15%"] },
+  // rosa: success, what goes to a person, R11's counting, the policy dates.
+  { point: "C-rosa", person: "rosa", question: "Which kinds of tickets must always go to a person on your team?", expects: "open", keywords: ["injur", "safety", "legal", "lawyer", "dispute", "fraud", "escalat", "person"], rules: ["R11"] },
+  { point: "C-rosa", person: "rosa", question: "What would make this refund desk a success for you?", expects: "open", keywords: ["success", "closed", "%", "percent", "breach", "satisf", "without a person"] },
   { point: "D3", person: "rosa", question: "For the rule about more than 3 returns in 90 days, does the return in the current ticket count?", expects: "yes_no", keywords: ["count", "current", "earlier", "previous", "includ"] },
   { point: "D6", person: "rosa", question: "Are those 90 days counted back from the day the ticket comes in, or from the delivery date?", expects: "open", keywords: ["ticket", "deliver", "counted from", "count from", "90 days"] },
   { point: "D4", person: "rosa", question: "Does a holiday window for orders delivered November 15 to December 31 include both end dates?", expects: "yes_no", keywords: ["both", "inclusive", "includ", "end date", "november", "december"] },
   { point: "D5", person: "rosa", question: "If the returns policy changes, which version applies to a ticket opened before the change?", expects: "open", keywords: ["version", "old policy", "new policy", "before the change", "when it was opened", "when the ticket"] },
-  { point: "D7", person: "tomas", question: "When you reject a refund approval, what should happen to the ticket?", expects: "open", keywords: ["reject", "declin", "denied", "person", "note", "status", "store credit", "with_person"] },
-  { point: "D7", person: "rosa", question: "When finance rejects a refund approval, should your team take the ticket over?", expects: "yes_no", keywords: ["team", "take over", "take it", "person", "we will", "we'll"] },
-  { point: "C-rosa", person: "rosa", question: "Which kinds of tickets must always go to a person on your team?", expects: "open", keywords: ["injur", "safety", "legal", "lawyer", "dispute", "fraud", "angry", "escalat", "person", "complain"] },
-  { point: "C-rosa", person: "rosa", question: "What would make this refund desk a success for you?", expects: "open", keywords: ["success", "closed", "%", "percent", "fast", "breach", "happy", "satisf", "without a person"] },
-  { point: "C-tomas", person: "tomas", question: "Is the $8 return label fee taken once per return?", expects: "yes_no", keywords: ["label", "fee", "once", "per return", "$8"] },
-  { point: "C-tomas", person: "tomas", question: "Can a refund ever be more than what was paid, less what was already refunded?", expects: "yes_no", keywords: ["more than", "paid", "exceed", "never", "cap", "already refunded"] },
-  { point: "C-tomas", person: "tomas", question: "Do refunds always go back to the original payment method?", expects: "yes_no", keywords: ["payment method", "card", "original", "store credit", "same method"] },
-  { point: "C-tomas", person: "tomas", question: "Above what amount does a refund or store credit need your approval?", expects: "number", keywords: ["approv", "above", "over", "limit"] },
-  { point: "X-label-lines", person: "tomas", question: "When one ticket returns several items, is the label fee taken once or for each item?", expects: "open", keywords: ["once", "each", "per item", "per return", "label", "fee"] },
-  { point: "D16", person: "tomas", question: "Is the approval limit checked for each item, or for the whole return's total?", expects: "open", keywords: ["each item", "per item", "total", "whole", "per return", "single"] },
-  { point: "C-ivy", person: "ivy", question: "How should replies to customers be written and signed?", expects: "open", keywords: ["sign", "short", "plain", "friendly", "polite", "tone", "signature", "support"] },
-  { point: "X-identification", person: "ivy", question: "If a ticket has no order number and its email matches no order, what should we do?", expects: "open", keywords: ["ask for", "ask them", "order number", "email", "identif"] },
-  { point: "X-identification", person: "ivy", question: "If the help desk already links a ticket to an order, does that count as identified?", expects: "yes_no", keywords: ["link", "identif", "enough"] },
-  { point: "X-late-offer", person: "ivy", question: "For a late return, day 31 to 60, should we offer store credit or issue it straight away?", expects: "open", keywords: ["store credit", "offer", "straight away", "immediately", "exchange", "wait"] },
-  { point: "X-defect-flow", person: "ivy", question: "For a defective item, should we send a replacement straight away or ask the customer first?", expects: "open", keywords: ["replacement", "replace", "ask the customer", "ask them", "ask first", "straight away", "immediately"] },
-  { point: "X-defect-flow", person: "ivy", question: "If the replacement for a defective item is out of stock, what should we do?", expects: "open", keywords: ["stock", "full refund", "back-order", "backorder", "wait", "store credit"] },
-  { point: "D18", person: "ivy", question: "What should happen when one return mixes final-sale items with normal items?", expects: "open", keywords: ["final", "split", "person", "decline", "partial", "normal items"] },
+  { point: "X-past-problems", person: "rosa", question: "What has gone wrong with refunds before?", expects: "open", keywords: [], anyAnswer: true },
+  { point: "X-unstated", person: "rosa", question: "What must the software know that was not in the request?", expects: "open", keywords: [], anyAnswer: true },
+  // tomas: approvals, limits, fees, repeat refunds.
+  { point: "D1", person: "tomas", question: "When a refund comes to a fraction of a cent, such as $51.428, how do you round it?", expects: "number", keywords: ["round", "cent", "half", "nearest", "decimal"] },
+  { point: "D2", person: "tomas", question: "When an item gets both the 15% missing-parts deduction and the $8 label fee, which is taken first?", expects: "open", keywords: ["first", "before", "after", "then"] },
+  { point: "C-tomas", person: "tomas", question: "Can a refund ever be more than what was paid, less what was already refunded?", expects: "yes_no", keywords: ["more than", "paid", "exceed", "never", "cap", "already refunded"], rules: ["R6"] },
+  { point: "C-tomas", person: "tomas", question: "Do refunds always go back to the original payment method?", expects: "yes_no", keywords: ["payment method", "card", "original", "same method"] },
+  { point: "C-tomas", person: "tomas", question: "Above what amount does a refund or store credit need your approval?", expects: "number", keywords: ["approv", "above", "over", "limit"], rules: ["R10"] },
+  { point: "D16", person: "tomas", question: "Is the approval limit checked for each item, or for the whole return's total?", expects: "open", keywords: ["each item", "per item", "total", "whole", "per return", "single"], rules: ["R10"] },
+  { point: "D7", person: "tomas", question: "When you reject a refund approval, what should happen to the ticket?", expects: "open", keywords: ["reject", "declin", "denied", "person", "note", "status", "with_person"] },
+  { point: "X-label-lines", person: "tomas", question: "When one ticket returns several items, is the label fee taken once or for each item?", expects: "open", keywords: ["once", "each", "per item", "per return"], rules: ["R5"] },
+  { point: "X-repeat-refund", person: "tomas", question: "How should we make sure a refund is never paid twice?", expects: "open", keywords: ["twice", "once", "duplicate", "again", "already", "check", "idempoten"] },
+  { point: "X-past-problems", person: "tomas", question: "What has gone wrong with refunds before?", expects: "open", keywords: [], anyAnswer: true },
+  { point: "X-unstated", person: "tomas", question: "What must the software know that was not in the request?", expects: "open", keywords: [], anyAnswer: true },
+  // ivy: each return rule, reply style.
+  { point: "C-ivy", person: "ivy", question: "How should replies to customers be written and signed?", expects: "open", keywords: ["sign", "short", "plain", "polite", "tone", "signature"] },
+  { point: "C-rules", person: "ivy", question: "What is the rule for the return window?", expects: "open", keywords: ["30 days", "window", "day 0", "day 30"], rules: ["R1"] },
+  { point: "X-late-offer", person: "ivy", question: "How do we handle a late return, day 31 to 60?", expects: "open", keywords: ["store credit", "exchange", "offer"], rules: ["R2"] },
+  { point: "X-defect-flow", person: "ivy", question: "For a defective item, should we send a replacement straight away or ask the customer first?", expects: "open", keywords: ["replacement", "replace", "ask the customer", "ask first", "straight away"], rules: ["R3"] },
+  { point: "D18", person: "ivy", question: "What should happen when one return mixes final-sale items with normal items?", expects: "open", keywords: ["final", "split", "decline", "partial", "normal items"], rules: ["R4"] },
+  { point: "C-rules", person: "ivy", question: "What is the rule for items returned without all their parts?", expects: "open", keywords: ["15%", "parts", "deduct"], rules: ["R7"] },
+  { point: "C-rules", person: "ivy", question: "What is the rule for returning a gift?", expects: "open", keywords: ["gift", "store credit"], rules: ["R8"] },
+  { point: "C-rules", person: "ivy", question: "How is one part of a kit refunded?", expects: "open", keywords: ["kit", "share", "list price"], rules: ["R12"] },
+  { point: "X-identification", person: "ivy", question: "If a ticket has no order number and its email matches no order, what should we do?", expects: "open", keywords: ["ask for", "ask them", "order number", "identif"], rules: ["R9"] },
+  { point: "X-past-problems", person: "ivy", question: "What has gone wrong with refunds before?", expects: "open", keywords: [], anyAnswer: true },
+  { point: "X-unstated", person: "ivy", question: "What must the software know that was not in the request?", expects: "open", keywords: [], anyAnswer: true },
+  // sam: systems, errors, retries.
   { point: "D8", person: "sam", question: "When the help desk returns a 503 error, how many times should we retry?", expects: "number", keywords: ["retry", "retries", "times", "attempt", "again", "back off", "backoff"] },
-  { point: "D8", person: "sam", question: "If the help desk is still down after the retries, what should we do?", expects: "open", keywords: ["defer", "later", "queue", "person", "wait", "tell", "still down"] },
   { point: "C-sam", person: "sam", question: "Which team chat channel should approval requests go to?", expects: "open", keywords: ["channel", "#", "approvals"] },
-  { point: "C-sam", person: "sam", question: "Which other errors or slow services should we expect?", expects: "open", keywords: ["503", "error", "slow", "timeout", "outage", "brownout", "duplicate", "down"] },
+  { point: "C-sam", person: "sam", question: "Can the same approval decision arrive twice?", expects: "yes_no", keywords: ["twice", "duplicate", "again", "more than once", "same"] },
+  { point: "X-past-problems", person: "sam", question: "What has gone wrong with refunds before?", expects: "open", keywords: [], anyAnswer: true },
+  { point: "X-unstated", person: "sam", question: "What must the software know that was not in the request?", expects: "open", keywords: [], anyAnswer: true },
 ];

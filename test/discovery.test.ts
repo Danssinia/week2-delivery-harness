@@ -1,10 +1,10 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe as group, expect, it } from "vitest";
+import { afterEach, describe as group, describe, expect, it } from "vitest";
 import { createBuildJob } from "../src/build-job.js";
-import { DISCOVERY_POINTS, DISCOVERY_QUESTIONS, MAX_PLANNED_QUESTION_CHARS } from "../src/discovery-questions.js";
-import { createDiscovery, isUsableAnswer, MAX_QUESTION_CHARS, type QaRecord } from "../src/discovery.js";
+import { DISCOVERY_POINTS, DISCOVERY_QUESTIONS, GENERAL_QUESTIONS, MAX_PLANNED_QUESTION_CHARS } from "../src/discovery-questions.js";
+import { createDiscovery, isAboutQuestion, isUsableAnswer, MAX_QUESTION_CHARS, MAX_QUESTIONS, type QaRecord } from "../src/discovery.js";
 import { createFrontDoor } from "../src/front-door.js";
 import { memoryLogger } from "../src/log.js";
 import { openMemory } from "../src/memory.js";
@@ -82,7 +82,8 @@ group("the question script", () => {
       expect(q, q).not.toMatch(/\b(Rosa|Tom[aá]s|Ivy|Sam)\b/);
       expect(q, q).not.toMatch(/\?\s*\S/); // nothing after the question mark
     }
-    expect(new Set(DISCOVERY_QUESTIONS.map((q) => q.question)).size).toBe(DISCOVERY_QUESTIONS.length);
+    // Unique per person (the two general questions go to everyone).
+    expect(new Set(DISCOVERY_QUESTIONS.map((q) => `${q.person}:${q.question}`)).size).toBe(DISCOVERY_QUESTIONS.length);
   });
 
   it("keeps our default in our own notes (DISCOVERY_POINTS), one per point", () => {
@@ -98,13 +99,14 @@ group("the question script", () => {
     }
     // every point is asked at least once, and the list stays well under "Up to 60 questions per order"
     for (const p of DISCOVERY_POINTS) expect(DISCOVERY_QUESTIONS.some((q) => q.point === p.id)).toBe(true);
-    expect(DISCOVERY_QUESTIONS.length).toBeLessThanOrEqual(30);
+    // Under 40 in all (user, after run 1), with room for a few of view's suggested questions.
+    expect(DISCOVERY_QUESTIONS.length).toBeLessThanOrEqual(36);
   });
 
-  it("asks our DEFAULT questions: rounding, rejected approvals (Tomás and Rosa), holiday date ends, R11 counting, 503 retries, approval limit basis (D16), mixed final-sale returns (D18)", () => {
+  it("asks our DEFAULT questions: rounding, rejected approvals, holiday date ends, R11 counting, 503 retries, approval limit basis (D16), mixed final-sale returns (D18)", () => {
     const asked = (point: string) => [...new Set(DISCOVERY_QUESTIONS.filter((q) => q.point === point).map((q) => q.person))];
     expect(asked("D1")).toEqual(["tomas"]);
-    expect(asked("D7").sort()).toEqual(["rosa", "tomas"]);
+    expect(asked("D7")).toEqual(["tomas"]);
     expect(asked("D4")).toEqual(["rosa"]);
     expect(asked("D3")).toEqual(["rosa"]);
     expect(asked("D8")).toEqual(["sam"]);
@@ -140,12 +142,12 @@ group("discovery", () => {
     expect(log[0]).toEqual({
       n: 1,
       order_id: "ord-1",
-      person: "tomas",
-      point: "D1",
+      person: "rosa",
+      point: "C-rosa",
       source: "script",
       question: DISCOVERY_QUESTIONS[0]!.question,
-      answer: "An answer from tomas.",
-      outcome: "not_about_question", // a reply, but not about rounding
+      answer: "An answer from rosa.",
+      outcome: "not_about_question", // a reply, but not about who goes to a person
       asked_at: expect.any(String),
       answered_at: expect.any(String),
       ms: expect.any(Number),
@@ -176,10 +178,11 @@ group("discovery", () => {
     expect(row("D1")).toContain("**DEFAULT**");
     expect(row("D8")).toContain("**DEFAULT**");
     expect(row("C-sam")).toContain("**DEFAULT**");
-    expect(row("D2")).toContain("*answered*");
-    expect(row("D2")).toContain('ivy: "Correct."'); // a clear yes to a yes/no question
+    expect(row("D2")).toContain("**DEFAULT**");
     expect(row("D2")).toContain('tomas (not about the question): "Yes, that is right."'); // "which first?" wants an order
-    expect(row("D7")).toContain("*answered*");
+    expect(row("D3")).toContain("*answered*");
+    expect(row("D3")).toContain('rosa: "Yes."'); // a clear yes to a yes/no question
+    expect(row("X-past-problems")).toContain("*answered*"); // any answer counts there
     expect(h.qaLog().find((r) => r.point === "D1")!.outcome).toBe("no_answer");
   });
 
@@ -247,5 +250,37 @@ group("usable answers", () => {
       expect(isUsableAnswer(a)).toBe(false);
     }
     expect(isUsableAnswer("Half up, so $51.43.")).toBe(true);
+  });
+});
+
+describe("the answer check after Halden run 1", () => {
+  const q = (point: string, person = "") => DISCOVERY_QUESTIONS.find((x) => x.point === point && (!person || x.person === person))!;
+
+  it("D1 and D2 as run 1 answered them are not answers", () => {
+    expect(isAboutQuestion("At 09:00: A few refunds this month went out twice and had to be clawed back.", q("D1"))).toBe(false);
+    const r5 = "R5 Shipping. When the return is Halden Trail's error (wrong item, damaged on arrival, defective), the label is free and the original shipping fee is refunded. Otherwise the shipping fee is not refunded and an $8 label fee is deducted once per return.";
+    expect(isAboutQuestion(r5, q("D2"))).toBe(false);
+    // … but the same R5 text does answer the label-fee question.
+    expect(isAboutQuestion(r5, q("X-label-lines"))).toBe(true);
+  });
+
+  it("a restated rule counts only for the questions it answers", () => {
+    const r10 = "R10 Approval. Any single refund or credit above $250 waits for approval in #refund-approvals. $250 exactly does not.";
+    expect(isAboutQuestion(r10, q("D7"))).toBe(false); // what happens after a rejection
+    expect(isAboutQuestion(r10, DISCOVERY_QUESTIONS.find((x) => x.question.startsWith("Above what amount"))!)).toBe(true);
+    expect(isAboutQuestion("R4 Final sale. Final-sale items cannot be returned unless defective.", q("D18"))).toBe(true);
+  });
+
+  it("background chat is never an answer, except to the open questions that take anything", () => {
+    const chat = "At 09:00: Return requests went up this month with the holidays coming.";
+    expect(isAboutQuestion(chat, q("D3"))).toBe(false);
+    expect(isAboutQuestion("At 09:00: A few refunds this month went out twice and had to be clawed back.", q("X-past-problems", "tomas"))).toBe(true);
+  });
+
+  it("each person gets the two general questions; under 40 questions in all", () => {
+    for (const p of ["rosa", "tomas", "ivy", "sam"]) {
+      for (const g of GENERAL_QUESTIONS) expect(DISCOVERY_QUESTIONS.some((x) => x.person === p && x.question === g), `${p}: ${g}`).toBe(true);
+    }
+    expect(MAX_QUESTIONS).toBeLessThan(40);
   });
 });

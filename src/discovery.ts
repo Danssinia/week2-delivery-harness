@@ -4,7 +4,7 @@
  * decisions with each unanswered point marked DEFAULT.
  *
  * - Questions go out one at a time, in the script's order (src/discovery-questions.ts).
- * - Budget: brief "Up to 60 questions per order". DEFAULT: we stop at 40, well under it.
+ * - Budget: brief "Up to 60 questions per order". DEFAULT: we stop at 39, well under it.
  * - Time: DEFAULT: no new question with less than 120 s left before world.expires_at, so there is
  *   still time for the policy pages and mark_build_complete.
  * - `view`'s suggested_questions are logged. DEFAULT: they are also asked, after our own list,
@@ -31,8 +31,8 @@ import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
 import { runKey } from "./run-scope.js";
 
-/** Brief: "Up to 60 questions per order." DEFAULT: our own cap, well under it. */
-export const MAX_QUESTIONS = 40;
+/** Brief: "Up to 60 questions per order." DEFAULT: our own cap, under 40 (user, after run 1). */
+export const MAX_QUESTIONS = 39;
 /** DEFAULT: no new question with less than this left before world.expires_at. */
 export const QUESTION_RESERVE_MS = 120_000;
 /** ask_person: "question (up to 500 characters)". */
@@ -92,14 +92,25 @@ const YES_NO = /^\W*(yes|yeah|yep|no|nope|correct|right|exactly|not|never|always
 const NUMBER = /\$\s*\d|\d+(\.\d+)?\s*%|\b\d+(\.\d+)?\b|\b(one|two|three|four|five|six|seven|eight|nine|ten|twice|once)\b/i;
 const CLOCK_TIME = /\b\d{1,2}:\d{2}\b/g;
 
+/** A scheduled background line, not an answer (Halden run 1: "At 09:00: Return requests went up …"). */
+const BACKGROUND = /^\W*at \d{1,2}:\d{2}\b/i;
+/** An answer that restates one of the policy's rules (Halden run 1: "R5 Shipping. When the return …"). */
+const RULE_RESTATED = /^\W*R(\d{1,2})\b\s+[A-Z]/;
+
 /**
- * Is a usable answer about the question? Deterministic, no model: it names one of the topic's key
- * words, or the question wants a number and the answer has one, or the question is a yes/no one and
- * the answer starts with a clear yes or no. A question without key words (view's suggested
- * questions) accepts any usable answer.
+ * Is a usable answer about the question? Deterministic, no model (tightened after Halden run 1,
+ * where D1 got a background line and D2 an unrelated rule, and both counted):
+ * - a question that takes any answer (anyAnswer, or no key words: view's suggested ones) → yes;
+ * - a scheduled background line ("At 09:00: …") → no;
+ * - a restated rule ("R5 Shipping. …") → only if that rule is one the question lists in `rules`;
+ * - otherwise it names one of the topic's key words, or the question wants a number and the
+ *   answer has one, or the question is a yes/no one and the answer starts with a clear yes or no.
  */
-export function isAboutQuestion(answer: string, q: { expects?: "yes_no" | "number" | "open"; keywords?: string[] }): boolean {
-  if (!q.keywords || q.keywords.length === 0) return true;
+export function isAboutQuestion(answer: string, q: { expects?: "yes_no" | "number" | "open"; keywords?: string[]; rules?: string[]; anyAnswer?: boolean }): boolean {
+  if (q.anyAnswer || !q.keywords || q.keywords.length === 0) return true;
+  if (BACKGROUND.test(answer)) return false;
+  const rule = RULE_RESTATED.exec(answer);
+  if (rule) return (q.rules ?? []).includes(`R${rule[1]}`);
   const a = answer.toLowerCase();
   if (q.keywords.some((k) => a.includes(k.toLowerCase()))) return true;
   if (q.expects === "number" && NUMBER.test(answer.replace(CLOCK_TIME, ""))) return true;
