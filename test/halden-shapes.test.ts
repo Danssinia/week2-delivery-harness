@@ -91,3 +91,39 @@ describe("order: likely shapes are read, money never guessed", () => {
     expect(onlyShipping.ok).toBe(false);
   });
 });
+
+describe("order (real, Halden run 2): lines keyed by line id", () => {
+  // Verbatim `response`s from run 2 (emails masked).
+  const ho104 = { order: { customer: "cust-104", delivered_on: "2026-12-10", dispute_open: false, email: "masked-104@example.com", gift: false, id: "HO-104", lines: { L1: { credited: 0, final_sale: false, line_id: "L1", list_price: 4500, name: "Headlamp", paid: 4500, parts: [], qty: 1, refunded: 0, remaining: 4500, sku: "headlamp" }, SHIP: { credited: 0, final_sale: false, line_id: "SHIP", list_price: 695, name: "Shipping", paid: 695, parts: [], qty: 1, refunded: 0, remaining: 695, sku: "shipping" } } } };
+  const ho109 = { order: { customer: "cust-109", delivered_on: "2026-12-02", dispute_open: false, email: "masked-109@example.com", gift: false, id: "HO-109", lines: { L1: { credited: 0, final_sale: false, line_id: "L1", list_price: 14000, name: "Cook kit", paid: 12000, parts: [{ list_price: 8000, name: "Pot", part_id: "pot" }, { list_price: 6000, name: "Pan", part_id: "pan" }], qty: 1, refunded: 0, remaining: 12000, sku: "cook-kit" } } } };
+  const ho119 = { order: { customer: "cust-119", delivered_on: "2026-12-07", dispute_open: false, email: "masked-119@example.com", gift: false, id: "HO-119", lines: { L1: { credited: 0, final_sale: false, line_id: "L1", list_price: 15000, name: "Sleeping bag", paid: 15000, parts: [], qty: 1, refunded: 5000, remaining: 10000, sku: "sleeping-bag" } } } };
+  const read = (d: Record<string, unknown>, id: string) => {
+    const r = readOrder(d, id);
+    if (!r.ok) throw new Error(r.problems.join("; "));
+    return r;
+  };
+
+  it("HO-104: SHIP is the shipping fee, not an item; nothing guessed", () => {
+    const r = read(ho104, "HO-104");
+    expect(r.guesses).toEqual([]);
+    expect(r.value).toMatchObject({ order_id: "HO-104", delivered_on: "2026-12-10", shipping_fee_cents: 695, shipping_known: true, shipping_line_id: "SHIP", customer_id: "cust-104", customer_email: "masked-104@example.com" });
+    expect(r.value.lines).toEqual([{ line_id: "L1", name: "Headlamp", sku: "headlamp", paid_cents: 4500, final_sale: false, refunded_cents: 0 }]);
+  });
+
+  it("HO-109: the line's parts are the kit's parts", () => {
+    const l = read(ho109, "HO-109").value.lines[0]!;
+    expect(l.kit_parts).toEqual([{ part_id: "pot", list_price_cents: 8000, name: "Pot" }, { part_id: "pan", list_price_cents: 6000, name: "Pan" }]);
+  });
+
+  it("HO-119: `remaining` is the cap (R6): 5000 already refunded", () => {
+    expect(read(ho119, "HO-119").value.lines[0]).toMatchObject({ paid_cents: 15000, refunded_cents: 5000 });
+    // remaining below paid − refunded (e.g. a credit) lowers what can still go back.
+    const credited = { order: { ...ho119.order, lines: { L1: { ...ho119.order.lines.L1, credited: 2000, remaining: 8000 } } } };
+    expect(read(credited, "HO-119").value.lines[0]).toMatchObject({ refunded_cents: 7000 });
+  });
+
+  it("a list of lines is still accepted", () => {
+    const asList = { order: { ...ho104.order, lines: Object.values(ho104.order.lines) } };
+    expect(read(asList, "HO-104").value.lines.map((l) => l.line_id)).toEqual(["L1"]);
+  });
+});

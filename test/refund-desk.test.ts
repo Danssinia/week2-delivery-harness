@@ -179,19 +179,14 @@ describe("reading payments_get_order", () => {
 describe("guesses are logged with the full masked reply", () => {
   const E1_TEXT = "Hi, order HT-10421. The rain jacket I got on Dec 1 is too big. Tags are still on, never worn. I'd like my money back please.";
 
-  it("payments_get_order: fields the guide does not name are listed with the whole reply", async () => {
+  it("payments_get_order: the real shape is read with nothing guessed; the whole reply is logged", async () => {
     const s = setup();
     s.ticket("T-1", E1_TEXT, E1_ORDER);
     await s.send("T-1", "HT-10421");
-    const shape = s.log.events.find((e) => e.event === "world_reply_shape" && e.tool === "payments_get_order")!;
-    expect(shape.guesses).toEqual(expect.arrayContaining([
-      'delivery date read from "delivered_at"',
-      'shipping fee read from "shipping_fee"',
-      'line 0 id read from "line_id"',
-    ]));
-    expect(shape.reply).toMatchObject({ order_id: "HT-10421", lines: expect.any(Array) });
-    // The guide's own names (paid, refunded, remaining, final_sale, gift, dispute_open) are not guesses.
-    expect((shape.guesses as string[]).some((g) => /paid|refunded|remaining|final_sale|gift|dispute_open/.test(g))).toBe(false);
+    // The real run-2 shape: nothing is guessed, so no shape-guess event; the first reply is logged whole.
+    expect(s.log.events.some((e) => e.event === "world_reply_shape" && e.tool === "payments_get_order")).toBe(false);
+    const first = s.log.events.find((e) => e.event === "world_reply_first_shape" && e.tool === "payments_get_order")!;
+    expect(first.reply).toMatchObject({ order: { id: "HT-10421", lines: { L1: expect.any(Object), SHIP: expect.any(Object) } } });
   });
 
   it("a reply that cannot be read is logged whole, and the ticket goes to a person", async () => {
@@ -200,7 +195,7 @@ describe("guesses are logged with the full masked reply", () => {
     await s.send("T-1", "HT-10421");
     const ev = s.log.events.find((e) => e.event === "order_shape_not_understood")!;
     expect(ev.problems).toEqual(expect.arrayContaining([expect.stringMatching(/paid/)]));
-    expect(ev.reply).toMatchObject({ order_id: "HT-10421" });
+    expect(ev.reply).toMatchObject({ order: { id: "HT-10421" } });
     expect(s.h.refunds).toEqual([]);
     expect(s.h.statuses).toEqual([{ ticket_id: "T-1", status: "with_person" }]);
   });

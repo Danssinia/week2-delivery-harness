@@ -15,7 +15,7 @@ describe("practice samples during the build", () => {
     expect(got).toEqual({ ticket: true, order: true });
     const samples = log.events.filter((e) => e.event === "practice_sample");
     expect(samples.map((e) => e.tool)).toEqual(["helpdesk_get_ticket", "payments_get_order"]);
-    expect(samples[1]!.reply).toMatchObject({ order_id: "HT-10421", lines: [{ line_id: "L1", paid: 18000 }] });
+    expect(samples[1]!.reply).toMatchObject({ order: { id: "HT-10421", lines: { L1: { line_id: "L1", paid: 18000 } } } });
     expect(JSON.stringify(samples[0]!.reply)).not.toContain("eyJabcdefghijkl");
     // Only reads.
     expect(world.calls.every((c) => !("idempotency_key" in c.args))).toBe(true);

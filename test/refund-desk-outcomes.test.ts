@@ -107,7 +107,7 @@ describe("brief examples through the fake world", () => {
     const first = s.log.events.filter((e) => e.event === "world_reply_first_shape");
     expect(first.filter((e) => e.tool === "payments_get_order")).toHaveLength(1);
     expect(first.filter((e) => e.tool === "helpdesk_get_ticket")).toHaveLength(1);
-    expect(first.find((e) => e.tool === "payments_get_order")).toMatchObject({ reply: { order_id: "HT-10421", lines: expect.any(Array) } });
+    expect(first.find((e) => e.tool === "payments_get_order")).toMatchObject({ reply: { order: { id: "HT-10421", lines: { L1: expect.any(Object) } } } });
   });
 
   it("E7: store credit of $82 to the gift recipient (R8, R5), solved", async () => {

@@ -11,12 +11,15 @@
  *   `line_id`; payments_exchange `sku`; payments_label `free` and `line_id`; "SHIP is the
  *   shipping fee" line; policy_read {page_id}; helpdesk_set_status also takes "open".
  *
- * NOT SEEN yet (no payments call was made in run 1), so `readOrder` accepts the likely names and
- * the desk logs each tool's first reply whole:
- * - payments_get_order: the guide says "lines: paid, list_price, kit parts, final_sale, refunded,
- *   remaining; order gift, dispute_open"; the line id and name, the kit parts list, the delivery
- *   date, the shipping fee and the customer's id and email are guesses.
- * - helpdesk_customer_returns' and payments_find_orders' replies.
+ * SEEN in Halden run 2 (2026-12-16):
+ * - payments_get_order → `{order: {id, customer, email, delivered_on, gift, dispute_open, lines:
+ *   {L1: {line_id, sku, name, qty, paid, list_price, refunded, credited, remaining, final_sale,
+ *   parts: [{part_id, name, list_price}]}, SHIP: {...}}}}`: lines keyed by line id; SHIP is the
+ *   shipping fee; `remaining` is what can still go back (R6). A list of lines is still read.
+ * - payments_find_orders → `{order_ids: [...]}`.
+ *
+ * NOT SEEN yet: helpdesk_customer_returns' reply (read tolerantly; a count we cannot read is
+ * logged and does not block the ticket).
  */
 import type { KitPart, OrderFacts, OrderLine } from "./returns-policy.js";
 
@@ -168,7 +171,7 @@ export function readOrder(data: Record<string, unknown>, orderId: string): Shape
 
   // Delivery date (GUESS: the guide says "delivery date", not the field name).
   const dField = pick(o, DELIVERED);
-  noteName("delivery date", dField, []);
+  noteName("delivery date", dField, ["delivered_on"]);
   const delivered = dateOf(dField?.value);
   if (!delivered) problems.push("no delivery date");
 
@@ -209,9 +212,17 @@ export function readOrder(data: Record<string, unknown>, orderId: string): Shape
   const lField = pick(o, LINE_LISTS);
   noteName("lines", lField, ["lines"]);
   const lines: NamedOrderLine[] = [];
-  if (!lField || !Array.isArray(lField.value) || lField.value.length === 0) problems.push("no order lines");
+  // Run 2 (seen): `lines` is an OBJECT keyed by line id ({L1: {...}, SHIP: {...}}); a list is still accepted.
+  const rawLines: unknown[] | undefined = !lField
+    ? undefined
+    : Array.isArray(lField.value)
+      ? lField.value
+      : isObj(lField.value)
+        ? Object.entries(lField.value).map(([key, l]) => (isObj(l) && l.line_id === undefined ? { line_id: key, ...l } : l))
+        : undefined;
+  if (!rawLines || rawLines.length === 0) problems.push("no order lines");
   else {
-    lField.value.forEach((l, i) => {
+    rawLines.forEach((l, i) => {
       if (!isObj(l)) return problems.push(`line ${i} is not an object`);
       const idF = pick(l, LINE_ID);
       const id = str(idF?.value);
@@ -223,12 +234,11 @@ export function readOrder(data: Record<string, unknown>, orderId: string): Shape
       if (isShip) {
         shippingLine = id ?? SHIP_LINE;
         if (shipping === undefined && paid !== undefined) shipping = paid;
-        if (paid !== undefined) f.guesses.push(`shipping fee read from line ${shippingLine}`);
         return;
       }
-      noteName(`line ${i} id`, idF, []);
+      noteName(`line ${i} id`, idF, ["line_id"]);
       const nameF = pick(l, LINE_NAME);
-      noteName(`line ${tag} name`, nameF, []);
+      noteName(`line ${tag} name`, nameF, ["name"]);
       const name = str(nameF?.value);
 
       const refF = pick(l, LINE_REFUNDED);
@@ -307,10 +317,10 @@ export function readOrder(data: Record<string, unknown>, orderId: string): Shape
   return { ok: true, value: view, guesses: f.guesses };
 }
 
-/** payments_find_orders' data → the order ids it lists (GUESS: shape not in the guide). */
+/** payments_find_orders' data → the order ids it lists. SEEN (run 2): `{order_ids: []}`; other likely names still read. */
 export function readOrderIds(data: Record<string, unknown>): { ids: string[]; guesses: string[] } {
   const f = new Fields();
-  const list = f.get(data, "orders list", [], ["orders", "results", "value", "items"]);
+  const list = f.get(data, "orders list", ["order_ids"], ["orders", "results", "value", "items", "ids"]);
   if (!Array.isArray(list)) return { ids: [], guesses: f.guesses };
   const ids = list.map((o) => (isObj(o) ? str(o.order_id ?? o.id) : str(o))).filter((x): x is string => Boolean(x));
   return { ids, guesses: f.guesses };

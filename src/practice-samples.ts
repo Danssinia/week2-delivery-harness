@@ -10,6 +10,7 @@
  * written in `view` (a real address: run 1 took "helpdesk@2.0.0", a version string, for one).
  * Replies arrive unwrapped from `{status, replayed, response, tool}` by the world client.
  */
+import { readOrderIds } from "./halden-shapes.js";
 import { maskSecrets, type Logger } from "./log.js";
 import type { WorldClient } from "./world-client.js";
 
@@ -97,7 +98,7 @@ export async function samplePracticeShapes(o: SampleOptions): Promise<{ ticket: 
     const found = email ? await tryCall("payments_find_orders", { query: email }) : undefined;
     if (found) {
       logger.event("practice_sample", { ...ids, tool: "payments_find_orders", reply: maskSecrets(found) });
-      const id = idsByKey(found, /^(order_id|id)$/)[0];
+      const id = readOrderIds(found as Record<string, unknown>).ids[0] ?? idsByKey(found, /^(order_id|id)$/)[0];
       const order = id ? await tryCall("payments_get_order", { order_id: id }) : undefined;
       if (order) {
         logger.event("practice_sample", { ...ids, tool: "payments_get_order", order_id: id, reply: maskSecrets(order) });

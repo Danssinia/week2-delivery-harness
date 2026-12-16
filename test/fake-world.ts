@@ -209,34 +209,48 @@ export class FakeWorld {
       }
       case "payments_get_order": {
         const o = order(args.order_id);
-        if (!o) return err("not_found", `no order ${String(args.order_id)}`);
+        if (!o) return err("order_unknown", `no order ${String(args.order_id)}`);
+        // Real shape (Halden run 2): {order: {id, customer, email, delivered_on, gift, dispute_open,
+        // lines: {L1: {...}, SHIP: {...}}}}; lines keyed by id, kit parts in `parts`.
+        const done = (lineId: string, list: Array<{ order_id: string; line_id?: string; amount: number }>) =>
+          list.filter((r) => r.order_id === o.order_id && r.line_id === lineId).reduce((t, r) => t + r.amount, 0);
+        const line = (l: { line_id: string; name: string; paid: number; sku?: string; list_price?: number; final_sale?: boolean; refunded?: number; kit_parts?: FakeOrderLine["kit_parts"] }) => {
+          const refunded = (l.refunded ?? 0) + done(l.line_id, h.refunds);
+          const credited = done(l.line_id, h.credits);
+          return {
+            credited,
+            final_sale: l.final_sale ?? false,
+            line_id: l.line_id,
+            list_price: l.list_price ?? l.paid,
+            name: l.name,
+            paid: l.paid,
+            parts: (l.kit_parts ?? []).map((p) => ({ list_price: p.list_price, name: p.name, part_id: p.part_id })),
+            qty: 1,
+            refunded,
+            remaining: Math.max(0, l.paid - refunded - credited),
+            sku: l.sku ?? l.name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+          };
+        };
+        const lines: Record<string, unknown> = {};
+        for (const l of o.lines) lines[l.line_id] = line(l);
+        if (o.shipping_fee !== undefined && o.shipping_fee > 0) lines.SHIP = line({ line_id: "SHIP", name: "Shipping", paid: o.shipping_fee, sku: "shipping" });
         return okS({
-          order_id: o.order_id,
-          customer: { customer_id: o.customer_id, email: o.email },
-          customer_email: o.email,
-          gift: o.gift ?? false,
-          dispute_open: o.dispute_open ?? false,
-          delivered_at: o.delivered_at,
-          ...(o.shipping_fee === undefined ? {} : { shipping_fee: o.shipping_fee }),
-          lines: o.lines.map((l) => {
-            const refunded = h.refunds.filter((r) => r.order_id === o.order_id && r.line_id === l.line_id).reduce((s, r) => s + r.amount, 0);
-            return {
-              line_id: l.line_id,
-              name: l.name,
-              paid: l.paid,
-              list_price: l.paid,
-              final_sale: l.final_sale ?? false,
-              refunded,
-              remaining: l.paid - refunded,
-              kit_parts: l.kit_parts ?? [],
-            };
-          }),
+          order: {
+            customer: o.customer_id,
+            delivered_on: o.delivered_at,
+            dispute_open: o.dispute_open ?? false,
+            email: o.email,
+            gift: o.gift ?? false,
+            id: o.order_id,
+            lines,
+          },
         });
       }
       case "payments_find_orders": {
         const q = String(args.query).toLowerCase();
         const found = h.orders.filter((o) => o.email.toLowerCase() === q || o.customer_id.toLowerCase() === q || o.order_id.toLowerCase() === q);
-        return okS({ orders: found.map((o) => ({ order_id: o.order_id })) });
+        // Real shape (Halden run 2): {order_ids: [...]}.
+        return okS({ order_ids: found.map((o) => o.order_id) });
       }
       case "payments_refund": {
         const o = order(args.order_id);
@@ -249,7 +263,7 @@ export class FakeWorld {
           const l = o.lines.find((x) => x.line_id === args.line_id);
           if (!l) return err("not_found", "no such line");
           const done = h.refunds.filter((r) => r.order_id === o.order_id && r.line_id === l.line_id).reduce((s, r) => s + r.amount, 0);
-          if (amount + done > l.paid) return err("amount_exceeds_remaining", "more than the line's remaining paid amount");
+          if (amount + done + (l.refunded ?? 0) > l.paid) return err("amount_exceeds_remaining", "more than the line's remaining paid amount");
         }
         h.refunds.push({ order_id: o.order_id, line_id: String(args.line_id), amount, key: String(key) });
         return answer(okS({ refund_id: `RF-${h.refunds.length}`, order_id: o.order_id, line_id: args.line_id, amount, status: "pending" }));
@@ -284,6 +298,11 @@ export interface FakeOrderLine {
   line_id: string;
   name: string;
   paid: number;
+  /** The catalogue price (a kit's is the sum of its parts'; default: paid). */
+  list_price?: number;
+  sku?: string;
+  /** Refunded before the run (e.g. a goodwill refund). */
+  refunded?: number;
   final_sale?: boolean;
   kit_parts?: Array<{ part_id: string; name: string; list_price: number }>;
 }
