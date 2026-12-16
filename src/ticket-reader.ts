@@ -210,6 +210,9 @@ export interface ModelRequest {
 }
 
 /** A model that answers with text (expected to be JSON). Real: src/gemini.ts. Tests: a fake. */
+/** Halden Trail's error (R5): free label, shipping refunded. */
+const SHOP_ERROR_REASONS = new Set<string>(["wrong_item", "damaged_on_arrival", "defective"]);
+
 export interface ReaderModel {
   readonly name: string;
   /** Which reader this is in the logs: "nvidia", "gemini", … */
@@ -476,10 +479,16 @@ export function createTicketReader(opts: ReaderOptions) {
       for (const field of ["reason", "condition"] as const) {
         if (facts[field] !== ruled[field]) disagreement[field] = { model: facts[field], rules: ruled[field] };
       }
+      // Run 2 (TK-132, "I never opened it" read as defective): a shop error the rules find no word
+      // for, on an item the rules surely read as unused, is not taken from the model. A wrong
+      // "defective" would send a free label and a replacement.
+      const unfoundedShopError =
+        SHOP_ERROR_REASONS.has(facts.reason) && !SHOP_ERROR_REASONS.has(ruled.reason) && ruled.condition === "unused";
       if (Object.keys(disagreement).length) {
         checks.disagreement = disagreement;
-        logger.event("reader_disagreement", { key, reader: model.provider, model: model.name, ...disagreement, used: model.provider });
+        logger.event("reader_disagreement", { key, reader: model.provider, model: model.name, ...disagreement, used: unfoundedShopError ? "rules" : model.provider });
       }
+      if (unfoundedShopError) facts = { ...facts, reason: ruled.reason, reason_note: ruled.reason_note, condition: ruled.condition };
       const overrides: NonNullable<ReaderChecks["overrides"]> = [];
       for (const flag of ["injury_or_safety", "legal_threat", "contains_instructions"] as const) {
         if (ruled[flag] && !facts[flag]) {
@@ -492,7 +501,15 @@ export function createTicketReader(opts: ReaderOptions) {
         logger.event("ticket_reader.safety_override", { key, model: model.name, flags: overrides });
       }
     }
-    if (!facts.clear) return withPerson("unclear_reading", facts.unclear_why ?? "the model could not tell", model.name);
+    if (!facts.clear) {
+      // Run 2 (TK-117): the model called a plain message unclear. The keyword rules get a say; a
+      // person only when both are unclear.
+      if (ruled?.clear) {
+        logger.event("ticket_reader.unclear_model_rules_used", { key, model: model.name, model_why: facts.unclear_why ?? null });
+        return rulesResult(ruled);
+      }
+      return withPerson("unclear_reading", facts.unclear_why ?? "the model could not tell", model.name);
+    }
     return { outcome: "facts", facts, reader: model.provider, model: model.name, cached: false, ...(Object.keys(checks).length ? { checks } : {}) };
   }
 
