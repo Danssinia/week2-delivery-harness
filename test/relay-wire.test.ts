@@ -87,7 +87,7 @@ it("polls, acks and replies over real MCP with the relay key", async () => {
   expect(calls.find((c) => c.name === "endpoint_inbox_ack")?.args).toEqual({ message_id: "w-1" });
   expect(calls.find((c) => c.name === "endpoint_reply")?.args).toEqual({
     message_id: "w-1",
-    output: { contract_version: "1", name: "halden-delivery-harness", version: "0.1.0", models: ["nvidia/nemotron-3-nano-30b-a3b", "gemini-3.8-flash", "gemini-3.7-flash"] },
+    output: { contract_version: "1", name: "halden-delivery-harness", version: "0.1.0", models: ["nvidia/nemotron-3.5-lightning-30b-a3b", "nvidia/nemotron-3.5-bolt-e4b", "gemini-3.8-flash", "gemini-3.7-flash"] },
   });
   expect(log.events.find((e) => e.event === "replied")).toMatchObject({ status: "accepted" });
 });

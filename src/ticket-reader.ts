@@ -181,7 +181,8 @@ function dropInventedIdentifiers(facts: TicketFacts, text: string): string[] {
 // ---------------------------------------------------------------------------------------------
 // The model seam
 
-export type ModelFailure = "rate_limited" | "unavailable" | "timeout" | "refused" | "bad_request";
+/** `gone`: HTTP 404 or 410, the model is unknown or end of life; it is skipped for the rest of the run. */
+export type ModelFailure = "rate_limited" | "unavailable" | "timeout" | "refused" | "bad_request" | "gone";
 
 /** A model call that did not give an answer. `rate_limited`, `unavailable` and `timeout` are retried. */
 export class ModelCallError extends Error {
@@ -253,6 +254,7 @@ export type WithPersonReason =
   | "model_unavailable"
   | "model_refused"
   | "model_error"
+  | "model_gone"
   | "invalid_output"
   | "unclear_reading"
   | "empty_text";
@@ -313,6 +315,9 @@ export function createTicketReader(opts: ReaderOptions) {
     now = Date.now,
     sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   } = opts;
+  /** Models that answered HTTP 404 or 410: skipped for the rest of the run (this process). */
+  const gone = new Set<string>();
+
   const withPerson = (reason: WithPersonReason, detail: string, model: string | null = models[0]?.name ?? null): ReaderResult => ({
     outcome: "with_person",
     reason,
@@ -353,14 +358,19 @@ export function createTicketReader(opts: ReaderOptions) {
 
     const endBy = Math.min(started + budgetMs, req.deadlineWallMs !== undefined ? req.deadlineWallMs - reserveMs : Infinity);
     let attempts = 0;
-    let i = 0;
+    /** Tries that count toward the limit: a try on a model found gone does not. */
+    let counted = 0;
     /** The last failed try's kind: a model error, or an invalid answer. */
     let lastKind: ModelFailure | "invalid_output" | undefined;
     const failures: string[] = [];
     /** Per model: not before this time (from its last failure's backoff or Retry-After). */
     const notBefore = new Map<string, number>();
     /** Models not tried again: a bad request, a refusal or an invalid answer. */
-    const spent = new Set<number>();
+    const spent = new Set<number>(models.flatMap((m, j) => (gone.has(m.name) ? [j] : [])));
+    if (spent.size === models.length) {
+      return { ...withPerson("model_gone", `every model is gone (HTTP 404/410 earlier): ${[...gone].join(", ")}`, null), attempts: 0 };
+    }
+    let i = models.findIndex((_, j) => !spent.has(j));
     /** The next model after `i` that is not spent, or undefined. */
     const nextModel = (from: number) => {
       for (let k = 1; k <= models.length; k++) {
@@ -379,6 +389,7 @@ export function createTicketReader(opts: ReaderOptions) {
       }
       const model = models[i]!;
       attempts++;
+      counted++;
       let raw: string;
       try {
         raw = await callOnce(model, req.text, Math.min(attemptTimeoutMs, left));
@@ -387,10 +398,21 @@ export function createTicketReader(opts: ReaderOptions) {
         lastKind = last.failure;
         failures.push(`${model.name} ${last.failure}: ${last.message}`);
         logger.event("ticket_reader.try_failed", { key, attempt: attempts, model: model.name, failure: last.failure, detail: last.message });
+        if (last.failure === "gone") {
+          gone.add(model.name);
+          counted--;
+          logger.event("ticket_reader.model_gone", {
+            key,
+            model: model.name,
+            provider: model.provider,
+            detail: last.message,
+            note: "skipped for the rest of this run; change the model setting",
+          });
+        }
         if (!RETRIED.has(last.failure)) spent.add(i);
         else notBefore.set(model.name, now() + Math.max(backoffMs[Math.min(attempts, backoffMs.length) - 1] ?? 0, last.retryAfterMs ?? 0));
         const next = nextModel(i);
-        if (next === undefined || attempts > backoffMs.length) break;
+        if (next === undefined || counted > backoffMs.length) break;
         const nextName = models[next]!.name;
         const wait = notBefore.has(nextName) ? Math.max(switchMs, notBefore.get(nextName)! - now()) : switchMs;
         if (now() + wait + 1_000 >= endBy) {
@@ -413,7 +435,7 @@ export function createTicketReader(opts: ReaderOptions) {
         logger.event("ticket_reader.try_failed", { key, attempt: attempts, model: model.name, failure: "invalid_output", detail });
         spent.add(i);
         const next = nextModel(i);
-        if (next === undefined || attempts > backoffMs.length) break;
+        if (next === undefined || counted > backoffMs.length) break;
         i = next;
         continue;
       }
@@ -429,6 +451,7 @@ export function createTicketReader(opts: ReaderOptions) {
       : lastKind === "timeout" ? "timeout"
       : lastKind === "refused" ? "model_refused"
       : lastKind === "bad_request" ? "model_error"
+      : lastKind === "gone" ? "model_gone"
       : "model_unavailable";
     return { ...withPerson(reason, `${attempts} tries: ${failures.join(" | ")}`, null), attempts };
   }

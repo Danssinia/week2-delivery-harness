@@ -10,8 +10,8 @@
  *   `low`): we only extract facts. No `temperature`: Gemini 3.6+ ignores it (thinking page).
  * - Errors become ModelCallError with the HTTP status and Google's own message: 429 →
  *   rate_limited, 5xx → unavailable (both with Retry-After / RetryInfo when given), a network
- *   failure → unavailable (with its cause), a blocked or empty answer → refused, other 4xx →
- *   bad_request.
+ *   failure → unavailable (with its cause), a blocked or empty answer → refused, 404 or 410 →
+ *   gone (skipped from then on), other 4xx → bad_request.
  */
 import { ModelCallError, type ModelRequest, type ReaderModel } from "./ticket-reader.js";
 
@@ -71,6 +71,7 @@ export function geminiModel(opts: GeminiOptions): ReaderModel {
         const wait = retryAfterHeaderMs(res.headers.get("retry-after")) ?? retryDelayMs(data);
         if (res.status === 429) throw new ModelCallError("rate_limited", msg, wait);
         if (res.status >= 500) throw new ModelCallError("unavailable", msg, wait);
+        if (res.status === 404 || res.status === 410) throw new ModelCallError("gone", msg);
         throw new ModelCallError("bad_request", msg);
       }
 

@@ -13,7 +13,8 @@
  *   request examples use (they show `true`; `false` is the model card's way to turn it off).
  * - `stream: false` (the hosted default is true).
  * - Errors become ModelCallError with the HTTP status and NVIDIA's message: 429 → rate_limited
- *   (free limit about 40 requests a minute; Retry-After respected), 5xx → unavailable, other 4xx →
+ *   (free limit about 40 requests a minute; Retry-After respected), 5xx → unavailable, 404 or 410
+ *   → gone (the model is unknown or end of life; the reader skips it from then on), other 4xx →
  *   bad_request.
  */
 import { ModelCallError, type ModelRequest, type ReaderModel } from "./ticket-reader.js";
@@ -78,6 +79,7 @@ export function nvidiaModel(opts: NvidiaOptions): ReaderModel {
         const wait = retryAfterMs(res.headers.get("retry-after"));
         if (res.status === 429) throw new ModelCallError("rate_limited", msg, wait);
         if (res.status >= 500) throw new ModelCallError("unavailable", msg, wait);
+        if (res.status === 404 || res.status === 410) throw new ModelCallError("gone", msg);
         throw new ModelCallError("bad_request", msg);
       }
 

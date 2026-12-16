@@ -14,3 +14,7 @@
 - [ ] The delivery log shows the world calls in order.
 
 **How to test:** Seam 1 (front door with fake world and stub reader). Then by hand against the practice copy with an E1-like ticket, using the factory token, followed by `practice_reset`.
+
+## Comments
+
+From ticket 12 (reader → policy mapping to settle here): reader `reason` `wrong_size` and `unclear` (no reason given, e.g. E2) → policy `changed_mind` (not Halden Trail's error); `condition: "unclear"` only comes with Halden Trail's error (E4), where it does not matter; item names (and `part`, E9) must be matched to order lines; gift and dispute come from the order, never from the reader.

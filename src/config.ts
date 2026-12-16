@@ -59,8 +59,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
  * Order: keyword rules → NVIDIA (if its key is set) → Gemini (if its key is set) → a person.
  *
  * - NVIDIA_API_KEY (optional): our own build.nvidia.com key. Never written to a file or log.
- * - HARNESS_NVIDIA_MODEL (optional): DEFAULT `nvidia/nemotron-3-nano-30b-a3b`, a current Nemotron
- *   text model in NVIDIA's API reference (Dec 2026).
+ * - HARNESS_NVIDIA_MODEL (optional): DEFAULT `nvidia/nemotron-3.5-lightning-30b-a3b`, listed by
+ *   NVIDIA's GET /v1/models (Dec 2026; `nemotron-3-nano-30b-a3b` answered HTTP 410, end of life).
+ * - HARNESS_NVIDIA_FALLBACK_MODEL (optional): DEFAULT `nvidia/nemotron-3.5-bolt-e4b`, tried before
+ *   Gemini; `none` turns it off.
  * - HARNESS_NVIDIA_THINKING (optional): `off` (DEFAULT) or `on`.
  * - GEMINI_API_KEY (needed to read tickets): our own free-tier key. Never written to a file or log.
  *   Without it, every ticket goes to a person.
@@ -76,15 +78,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
  */
 export const DEFAULT_READER_MODEL = "gemini-3.8-flash";
 export const DEFAULT_READER_FALLBACK_MODEL = "gemini-3.7-flash";
-export const DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3-nano-30b-a3b";
+export const DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b";
+export const DEFAULT_NVIDIA_FALLBACK_MODEL = "nvidia/nemotron-3.5-bolt-e4b";
 
 export interface ReaderSettings {
   /** The Gemini key. */
   apiKey?: string;
   nvidiaApiKey?: string;
+  /** NVIDIA's first model name. */
   nvidiaModel: string;
+  /** NVIDIA's first model, then its fallback (if any). */
+  nvidiaModels: string[];
   nvidiaThinkingOff: boolean;
-  /** Every model name in the order tried: NVIDIA, then Gemini first and fallback. */
+  /** Every model name in the order tried: NVIDIA's two, then Gemini's two. */
   models: string[];
   /** Gemini's first model, then its fallback (if any). */
   geminiModels: string[];
@@ -102,14 +108,17 @@ export function readerSettings(env: NodeJS.ProcessEnv = process.env): ReaderSett
   };
   const model = env.HARNESS_READER_MODEL?.trim() || DEFAULT_READER_MODEL;
   const fb = env.HARNESS_READER_FALLBACK_MODEL?.trim() || DEFAULT_READER_FALLBACK_MODEL;
-  const geminiModels = fb.toLowerCase() === "none" || fb === model ? [model] : [model, fb];
+  const withFallback = (first: string, second: string) => (second.toLowerCase() === "none" || second === first ? [first] : [first, second]);
+  const geminiModels = withFallback(model, fb);
   const nvidiaModel = env.HARNESS_NVIDIA_MODEL?.trim() || DEFAULT_NVIDIA_MODEL;
+  const nvidiaModels = withFallback(nvidiaModel, env.HARNESS_NVIDIA_FALLBACK_MODEL?.trim() || DEFAULT_NVIDIA_FALLBACK_MODEL);
   return {
     apiKey: env.GEMINI_API_KEY?.trim() || undefined,
     nvidiaApiKey: env.NVIDIA_API_KEY?.trim() || undefined,
     nvidiaModel,
+    nvidiaModels,
     nvidiaThinkingOff: (env.HARNESS_NVIDIA_THINKING?.trim().toLowerCase() || "off") !== "on",
-    models: [nvidiaModel, ...geminiModels],
+    models: [...nvidiaModels, ...geminiModels],
     geminiModels,
     model,
     thinkingLevel: env.HARNESS_READER_THINKING?.trim() || "low",
