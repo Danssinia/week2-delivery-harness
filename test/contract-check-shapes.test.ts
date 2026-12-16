@@ -3,12 +3,13 @@
  * 1. world replies wrapped as {ok, data, error, grade}; 3. discovery asks view's people only;
  * 5. a delivery with payload.repeat_of reuses the original's decision.
  */
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDeliver, type DeliveryHandlers } from "../src/deliver.js";
-import { createDiscovery, isPracticeRun, peopleFrom, personFor, type Person } from "../src/discovery.js";
+import { DISCOVERY_QUESTIONS } from "../src/discovery-questions.js";
+import { createDiscovery, isAboutQuestion, isPracticeRun, peopleFrom, personFor, type Person } from "../src/discovery.js";
 import { memoryLogger } from "../src/log.js";
 import { openMemory } from "../src/memory.js";
 import { createWorldClient, WorldError, type RawToolResult, type WorldConnection } from "../src/world-client.js";
@@ -289,5 +290,57 @@ describe("6. until ticket 13, a ticket is never answered handled", () => {
     expect(r).toMatchObject({ status: "deferred" });
     expect(String(r.summary)).toMatch(/CK-2 not decided.*with_person.*payments_get_order/);
     expect(log.events.find((e) => e.event === "tools_missing")).toMatchObject({ product_id: "check-order-1" });
+  });
+});
+
+describe("discovery: an answer counts only if it is about the question", () => {
+  const q = (question: string) => DISCOVERY_QUESTIONS.find((x) => x.question.startsWith(question))!;
+
+  it("the canned replies from the contract-check run are not about the questions", () => {
+    const canned = [
+      ["When a refund comes to a fraction", "Refund what the customer asks for, up to what they paid."],
+      ["When an item gets both", "At 09:00: The test shop gets a handful of orders a day."],
+      ["When the help desk returns a 503", "This is a quick check of your harness. Ask me anything."],
+      ["For a defective item, should we send", "This is a quick check of your harness. Ask me anything."],
+      ["Which other errors", "A handful of test orders."],
+      ["Does a holiday window", "At 09:00: The test shop gets a handful of orders a day."],
+    ] as const;
+    for (const [start, answer] of canned) expect(isAboutQuestion(answer, q(start)), start).toBe(false);
+  });
+
+  it("answers that are about the question count: key word, number, or a clear yes/no", () => {
+    expect(isAboutQuestion("Nearest cent, half up.", q("When a refund comes to a fraction"))).toBe(true); // key word
+    expect(isAboutQuestion("$51.43.", q("When a refund comes to a fraction"))).toBe(true); // number
+    expect(isAboutQuestion("Three times, a second apart.", q("When the help desk returns a 503"))).toBe(true);
+    expect(isAboutQuestion("Yes, both days are in.", q("Does a holiday window"))).toBe(true); // yes/no
+    expect(isAboutQuestion("Anything over $150.", q("Above what amount"))).toBe(true);
+    expect(isAboutQuestion("Whatever.", { keywords: [] })).toBe(true); // view's suggested questions: no topic words
+  });
+
+  it("every planned question has topic words and an expected kind", () => {
+    for (const x of DISCOVERY_QUESTIONS) {
+      expect(x.keywords.length, x.question).toBeGreaterThan(0);
+      expect(["yes_no", "number", "open"]).toContain(x.expects);
+    }
+  });
+
+  it("canned replies keep every point DEFAULT; raw replies are recorded as not about the question; files are per run", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harness-conv-"));
+    dirs.push(dir);
+    const canned = ["Refund what the customer asks for, up to what they paid.", "At 09:00: The test shop gets a handful of orders a day.", "This is a quick check of your harness. Ask me anything."];
+    let n = 0;
+    const { world, log } = client({ ask_person: () => ({ ok: true, data: { answer: canned[n++ % canned.length] }, error: null, grade: null }) });
+    const discover = createDiscovery({ memory: openMemory(":memory:"), logger: log.logger, conversationsDir: dir });
+    const order = { order_id: "check-order-1", run_id: "01a27dde-a4e7", product_id: "check-order-1", kind: "new_product", client_name: "Contract check shop", request_text: "x" } as never;
+    await discover({ order, world, view: REAL_VIEW.data, clock: { leftMs: () => undefined } });
+
+    const done = log.events.find((e) => e.event === "discovery_done")!;
+    // "Can a refund ever be more than what was paid…?" ← "…up to what they paid." is the one fair match.
+    expect(done.answered_points).toEqual(["C-tomas"]);
+    const files = readdirSync(join(dir, "practice")).sort();
+    expect(files).toEqual(["check-order-1-01a27dde-a4e7-mold.md", "check-order-1-01a27dde-a4e7.jsonl"]);
+    const records = readFileSync(join(dir, "practice", files[1]!), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(records.filter((r) => r.outcome === "not_about_question").length).toBeGreaterThan(20);
+    expect(readFileSync(join(dir, "practice", files[0]!), "utf8")).toContain("(not about the question)");
   });
 });

@@ -28,6 +28,13 @@ export interface DiscoveryQuestion {
   /** The Halden Trail person whose topic this is; discovery routes it to view's people by role. */
   person: PersonId;
   question: string;
+  /**
+   * What a real answer looks like, for the "about the question" check (src/discovery.ts,
+   * isAboutQuestion): a clear yes or no, a number, or (open) only the topic's words.
+   */
+  expects: "yes_no" | "number" | "open";
+  /** The topic's key words (lower case, matched as parts of words). An answer naming one is about the question. */
+  keywords: string[];
 }
 
 /** The longest a planned question may be (ask_person allows 500; short questions get clear answers). */
@@ -111,32 +118,32 @@ export const DISCOVERY_POINTS: DiscoveryPoint[] = [
 ];
 
 export const DISCOVERY_QUESTIONS: DiscoveryQuestion[] = [
-  { point: "D1", person: "tomas", question: "When a refund comes to a fraction of a cent, such as $51.428, how do you round it?" },
-  { point: "D2", person: "tomas", question: "When an item gets both the 15% missing-parts deduction and the $8 label fee, which is taken first?" },
-  { point: "D2", person: "ivy", question: "When one part of a kit is returned with pieces missing, is the 15% taken from that part's share of the kit price?" },
-  { point: "D3", person: "rosa", question: "For the rule about more than 3 returns in 90 days, does the return in the current ticket count?" },
-  { point: "D6", person: "rosa", question: "Are those 90 days counted back from the day the ticket comes in, or from the delivery date?" },
-  { point: "D4", person: "rosa", question: "Does a holiday window for orders delivered November 15 to December 31 include both end dates?" },
-  { point: "D5", person: "rosa", question: "If the returns policy changes, which version applies to a ticket opened before the change?" },
-  { point: "D7", person: "tomas", question: "When you reject a refund approval, what should happen to the ticket?" },
-  { point: "D7", person: "rosa", question: "When finance rejects a refund approval, should your team take the ticket over?" },
-  { point: "C-rosa", person: "rosa", question: "Which kinds of tickets must always go to a person on your team?" },
-  { point: "C-rosa", person: "rosa", question: "What would make this refund desk a success for you?" },
-  { point: "C-tomas", person: "tomas", question: "Is the $8 return label fee taken once per return?" },
-  { point: "C-tomas", person: "tomas", question: "Can a refund ever be more than what was paid, less what was already refunded?" },
-  { point: "C-tomas", person: "tomas", question: "Do refunds always go back to the original payment method?" },
-  { point: "C-tomas", person: "tomas", question: "Above what amount does a refund or store credit need your approval?" },
-  { point: "X-label-lines", person: "tomas", question: "When one ticket returns several items, is the label fee taken once or for each item?" },
-  { point: "D16", person: "tomas", question: "Is the approval limit checked for each item, or for the whole return's total?" },
-  { point: "C-ivy", person: "ivy", question: "How should replies to customers be written and signed?" },
-  { point: "X-identification", person: "ivy", question: "If a ticket has no order number and its email matches no order, what should we do?" },
-  { point: "X-identification", person: "ivy", question: "If the help desk already links a ticket to an order, does that count as identified?" },
-  { point: "X-late-offer", person: "ivy", question: "For a late return, day 31 to 60, should we offer store credit or issue it straight away?" },
-  { point: "X-defect-flow", person: "ivy", question: "For a defective item, should we send a replacement straight away or ask the customer first?" },
-  { point: "X-defect-flow", person: "ivy", question: "If the replacement for a defective item is out of stock, what should we do?" },
-  { point: "D18", person: "ivy", question: "What should happen when one return mixes final-sale items with normal items?" },
-  { point: "D8", person: "sam", question: "When the help desk returns a 503 error, how many times should we retry?" },
-  { point: "D8", person: "sam", question: "If the help desk is still down after the retries, what should we do?" },
-  { point: "C-sam", person: "sam", question: "Which team chat channel should approval requests go to?" },
-  { point: "C-sam", person: "sam", question: "Which other errors or slow services should we expect?" },
+  { point: "D1", person: "tomas", question: "When a refund comes to a fraction of a cent, such as $51.428, how do you round it?", expects: "number", keywords: ["round", "cent", "half", "nearest", "decimal"] },
+  { point: "D2", person: "tomas", question: "When an item gets both the 15% missing-parts deduction and the $8 label fee, which is taken first?", expects: "open", keywords: ["first", "before", "after", "15%", "label fee", "then"] },
+  { point: "D2", person: "ivy", question: "When one part of a kit is returned with pieces missing, is the 15% taken from that part's share of the kit price?", expects: "yes_no", keywords: ["kit", "share", "part", "15%"] },
+  { point: "D3", person: "rosa", question: "For the rule about more than 3 returns in 90 days, does the return in the current ticket count?", expects: "yes_no", keywords: ["count", "current", "earlier", "previous", "includ"] },
+  { point: "D6", person: "rosa", question: "Are those 90 days counted back from the day the ticket comes in, or from the delivery date?", expects: "open", keywords: ["ticket", "deliver", "counted from", "count from", "90 days"] },
+  { point: "D4", person: "rosa", question: "Does a holiday window for orders delivered November 15 to December 31 include both end dates?", expects: "yes_no", keywords: ["both", "inclusive", "includ", "end date", "november", "december"] },
+  { point: "D5", person: "rosa", question: "If the returns policy changes, which version applies to a ticket opened before the change?", expects: "open", keywords: ["version", "old policy", "new policy", "before the change", "when it was opened", "when the ticket"] },
+  { point: "D7", person: "tomas", question: "When you reject a refund approval, what should happen to the ticket?", expects: "open", keywords: ["reject", "declin", "denied", "person", "note", "status", "store credit", "with_person"] },
+  { point: "D7", person: "rosa", question: "When finance rejects a refund approval, should your team take the ticket over?", expects: "yes_no", keywords: ["team", "take over", "take it", "person", "we will", "we'll"] },
+  { point: "C-rosa", person: "rosa", question: "Which kinds of tickets must always go to a person on your team?", expects: "open", keywords: ["injur", "safety", "legal", "lawyer", "dispute", "fraud", "angry", "escalat", "person", "complain"] },
+  { point: "C-rosa", person: "rosa", question: "What would make this refund desk a success for you?", expects: "open", keywords: ["success", "closed", "%", "percent", "fast", "breach", "happy", "satisf", "without a person"] },
+  { point: "C-tomas", person: "tomas", question: "Is the $8 return label fee taken once per return?", expects: "yes_no", keywords: ["label", "fee", "once", "per return", "$8"] },
+  { point: "C-tomas", person: "tomas", question: "Can a refund ever be more than what was paid, less what was already refunded?", expects: "yes_no", keywords: ["more than", "paid", "exceed", "never", "cap", "already refunded"] },
+  { point: "C-tomas", person: "tomas", question: "Do refunds always go back to the original payment method?", expects: "yes_no", keywords: ["payment method", "card", "original", "store credit", "same method"] },
+  { point: "C-tomas", person: "tomas", question: "Above what amount does a refund or store credit need your approval?", expects: "number", keywords: ["approv", "above", "over", "limit"] },
+  { point: "X-label-lines", person: "tomas", question: "When one ticket returns several items, is the label fee taken once or for each item?", expects: "open", keywords: ["once", "each", "per item", "per return", "label", "fee"] },
+  { point: "D16", person: "tomas", question: "Is the approval limit checked for each item, or for the whole return's total?", expects: "open", keywords: ["each item", "per item", "total", "whole", "per return", "single"] },
+  { point: "C-ivy", person: "ivy", question: "How should replies to customers be written and signed?", expects: "open", keywords: ["sign", "short", "plain", "friendly", "polite", "tone", "signature", "support"] },
+  { point: "X-identification", person: "ivy", question: "If a ticket has no order number and its email matches no order, what should we do?", expects: "open", keywords: ["ask for", "ask them", "order number", "email", "identif"] },
+  { point: "X-identification", person: "ivy", question: "If the help desk already links a ticket to an order, does that count as identified?", expects: "yes_no", keywords: ["link", "identif", "enough"] },
+  { point: "X-late-offer", person: "ivy", question: "For a late return, day 31 to 60, should we offer store credit or issue it straight away?", expects: "open", keywords: ["store credit", "offer", "straight away", "immediately", "exchange", "wait"] },
+  { point: "X-defect-flow", person: "ivy", question: "For a defective item, should we send a replacement straight away or ask the customer first?", expects: "open", keywords: ["replacement", "replace", "ask the customer", "ask them", "ask first", "straight away", "immediately"] },
+  { point: "X-defect-flow", person: "ivy", question: "If the replacement for a defective item is out of stock, what should we do?", expects: "open", keywords: ["stock", "full refund", "back-order", "backorder", "wait", "store credit"] },
+  { point: "D18", person: "ivy", question: "What should happen when one return mixes final-sale items with normal items?", expects: "open", keywords: ["final", "split", "person", "decline", "partial", "normal items"] },
+  { point: "D8", person: "sam", question: "When the help desk returns a 503 error, how many times should we retry?", expects: "number", keywords: ["retry", "retries", "times", "attempt", "again", "back off", "backoff"] },
+  { point: "D8", person: "sam", question: "If the help desk is still down after the retries, what should we do?", expects: "open", keywords: ["defer", "later", "queue", "person", "wait", "tell", "still down"] },
+  { point: "C-sam", person: "sam", question: "Which team chat channel should approval requests go to?", expects: "open", keywords: ["channel", "#", "approvals"] },
+  { point: "C-sam", person: "sam", question: "Which other errors or slow services should we expect?", expects: "open", keywords: ["503", "error", "slow", "timeout", "outage", "brownout", "duplicate", "down"] },
 ];

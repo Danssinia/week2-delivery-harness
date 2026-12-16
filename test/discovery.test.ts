@@ -59,11 +59,11 @@ function start(world = new FakeWorld(), discoveryOpts: { maxQuestions?: number }
     await orders.idle();
   };
   const qaLog = (): QaRecord[] =>
-    readFileSync(join(dir, "ord-1.jsonl"), "utf8")
+    readFileSync(join(dir, "ord-1-run-1.jsonl"), "utf8")
       .trim()
       .split("\n")
       .map((l) => JSON.parse(l));
-  const mold = () => readFileSync(join(dir, "ord-1-mold.md"), "utf8");
+  const mold = () => readFileSync(join(dir, "ord-1-run-1-mold.md"), "utf8");
   return { world, log, submit, qaLog, mold, dir };
 }
 
@@ -145,7 +145,7 @@ group("discovery", () => {
       source: "script",
       question: DISCOVERY_QUESTIONS[0]!.question,
       answer: "An answer from tomas.",
-      outcome: "answered",
+      outcome: "not_about_question", // a reply, but not about rounding
       asked_at: expect.any(String),
       answered_at: expect.any(String),
       ms: expect.any(Number),
@@ -177,7 +177,8 @@ group("discovery", () => {
     expect(row("D8")).toContain("**DEFAULT**");
     expect(row("C-sam")).toContain("**DEFAULT**");
     expect(row("D2")).toContain("*answered*");
-    expect(row("D2")).toContain('tomas: "Yes, that is right."');
+    expect(row("D2")).toContain('ivy: "Correct."'); // a clear yes to a yes/no question
+    expect(row("D2")).toContain('tomas (not about the question): "Yes, that is right."'); // "which first?" wants an order
     expect(row("D7")).toContain("*answered*");
     expect(h.qaLog().find((r) => r.point === "D1")!.outcome).toBe("no_answer");
   });
