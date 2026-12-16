@@ -4,7 +4,7 @@ import { memoryLogger } from "../src/log.js";
 import { openMemory } from "../src/memory.js";
 import type { WorldAccess } from "../src/order-flow.js";
 import { createRefundDesk, type RefundDeskOptions } from "../src/refund-desk.js";
-import { createTicketReader, type ReaderResult } from "../src/ticket-reader.js";
+import { createTicketReader, type ReaderModel, type ReaderResult } from "../src/ticket-reader.js";
 import { createWorldClient } from "../src/world-client.js";
 import { APP_TOKEN, FakeWorld, type FakeOrder } from "./fake-world.js";
 
@@ -33,6 +33,8 @@ export interface SetupOptions {
   /** A memory file (e.g. across a restart). Default: in memory. */
   memoryPath?: string;
   retryPausesMs?: number[];
+  /** Reader models (the default reader has none: keyword rules only). */
+  models?: ReaderModel[];
 }
 
 export function setup(opts: SetupOptions = {}) {
@@ -42,7 +44,7 @@ export function setup(opts: SetupOptions = {}) {
   const client = createWorldClient({ access: app, connect: world.connect, logger: log.logger, retryPausesMs: opts.retryPausesMs ?? [1] });
   const reader = opts.reader
     ? { read: async (r: { text: string }) => opts.reader!(r.text) }
-    : createTicketReader({ models: [], memory, logger: log.logger });
+    : createTicketReader({ models: opts.models ?? [], memory, logger: log.logger, sleep: async () => {} });
   const handlers = createRefundDesk({ memory, logger: log.logger, reader, client: () => client, ...opts.desk });
   const deliver = createDeliver({ memory, logger: log.logger, handlers });
   let n = 0;

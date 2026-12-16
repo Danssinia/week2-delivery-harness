@@ -207,14 +207,14 @@ describe("guesses are logged with the full masked reply", () => {
     expect(s.world.callsTo("payments_refund")[0]!.args).toMatchObject({ amount: 17200, reason: "Ticket T-1: refund under R1, R5 (returns policy v1)." });
   });
 
-  it("no shipping fee on the order and Halden Trail's error (R5 refunds it) → a person", async () => {
+  it("no SHIP line in the real shape: no shipping fee was paid (0), so a wrong item is refunded without one (run 2: TK-115, TK-130)", async () => {
     const s = setup();
     const { shipping_fee: _drop, ...noFee } = E1_ORDER;
     void _drop;
     s.ticket("T-2", "Order HT-10421. You sent me the wrong item, I ordered a rain jacket. Refund please.", noFee as typeof E1_ORDER);
     await s.send("T-2", "HT-10421");
-    expect(s.h.refunds).toEqual([]);
-    expect(s.h.notes[0]!.text).toMatch(/no shipping fee/);
+    expect(s.h.refunds.map((r) => [r.line_id, r.amount])).toEqual([["L1", 18000]]);
+    expect(s.h.notes.some((n) => /no shipping fee/.test(n.text))).toBe(false);
   });
 
   it("a tool that names an argument differently is fitted and the renaming logged", async () => {
@@ -230,5 +230,14 @@ describe("guesses are logged with the full masked reply", () => {
     } finally {
       HALDEN_SCHEMAS[i] = saved;
     }
+  });
+});
+
+describe("line matching: what the customer keeps (run 2, TK-109)", () => {
+  it("'the pan from the cook kit … Keeping the pot.' → only the pan", async () => {
+    const { matchLines } = await import("../src/line-match.js");
+    const kit = [{ line_id: "L1", name: "Cook kit", kit_parts: [{ part_id: "pot", name: "Pot" }, { part_id: "pan", name: "Pan" }] }];
+    expect(matchLines("I'm sending back the pan from the cook kit (HO-109), never used. Keeping the pot.", kit)).toEqual({ ok: true, items: [{ line_id: "L1", part_id: "pan" }], how: "text" });
+    expect(matchLines("Returning the whole cook kit, pot and pan.", kit)).toEqual({ ok: true, items: [{ line_id: "L1" }], how: "text" });
   });
 });

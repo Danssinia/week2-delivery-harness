@@ -145,3 +145,12 @@ describe("helpdesk_customer_returns and payments_find_orders, read tolerantly (r
     expect(readOrderIds({ orders: [{ order_id: "HO-1" }, { id: "HO-2" }] }).ids).toEqual(["HO-1", "HO-2"]);
   });
 });
+
+describe("shipping known (run 2)", () => {
+  it("keyed lines without SHIP: shipping 0 and known; a list without any shipping: unknown", () => {
+    const keyed = readOrder({ order: { id: "HO-115", customer: "c", email: "e@example.com", delivered_on: "2026-07-20", gift: false, dispute_open: false, lines: { L1: { line_id: "L1", name: "Approach shoes", paid: 14000, refunded: 0, remaining: 14000, final_sale: false, parts: [] } } } }, "HO-115");
+    expect(keyed.ok && [keyed.value.shipping_fee_cents, keyed.value.shipping_known]).toEqual([0, true]);
+    const list = readOrder({ order_id: "HO-1", delivered_on: "2026-07-20", lines: [{ line_id: "L1", name: "x", paid: 100 }] }, "HO-1");
+    expect(list.ok && list.value.shipping_known).toBe(false);
+  });
+});

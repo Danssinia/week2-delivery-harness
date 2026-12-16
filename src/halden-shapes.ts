@@ -213,6 +213,7 @@ export function readOrder(data: Record<string, unknown>, orderId: string): Shape
   noteName("lines", lField, ["lines"]);
   const lines: NamedOrderLine[] = [];
   // Run 2 (seen): `lines` is an OBJECT keyed by line id ({L1: {...}, SHIP: {...}}); a list is still accepted.
+  const keyedLines = Boolean(lField && isObj(lField.value));
   const rawLines: unknown[] | undefined = !lField
     ? undefined
     : Array.isArray(lField.value)
@@ -301,7 +302,8 @@ export function readOrder(data: Record<string, unknown>, orderId: string): Shape
     order_id: str(o.order_id ?? o.id) ?? orderId,
     delivered_on: delivered!,
     shipping_fee_cents: shipping ?? 0,
-    shipping_known: shipping !== undefined,
+    // The real shape lists every line, SHIP included: no SHIP line means no shipping fee was paid.
+    shipping_known: shipping !== undefined || keyedLines,
     shipping_line_id: shippingLine ?? SHIP_LINE,
     gift,
     dispute_open: dispute,

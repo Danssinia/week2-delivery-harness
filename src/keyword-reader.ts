@@ -104,6 +104,8 @@ const ITEMS = [
 const KITS = ["cook kit"];
 
 const ORDER_NUMBER = /\border\s*(?:number|no\.?|#)?\s*:?\s*(#?[A-Z]{0,4}-?\d[A-Z0-9-]{2,30})\b/i;
+/** Halden Trail's order ids written on their own ("the boots from HO-121"). */
+const BARE_ORDER_ID = /\b(H[OT]-\d{2,10})\b/i;
 const EMAIL = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i;
 
 const has = (re: RegExp, t: string) => re.test(t);
@@ -129,7 +131,7 @@ function findItems(t: string): { items: TicketFacts["items"] } | { why: string }
 }
 
 function blankFacts(t: string): TicketFacts {
-  const order = ORDER_NUMBER.exec(t)?.[1] ?? null;
+  const order = ORDER_NUMBER.exec(t)?.[1] ?? BARE_ORDER_ID.exec(t)?.[1] ?? null;
   return {
     order_number: order,
     email: EMAIL.exec(t)?.[0] ?? null,

@@ -88,3 +88,8 @@ describe("keyword rules on Halden run 2 texts", () => {
     if (r.sure) expect(r.facts).toMatchObject({ items: [{ name: "insulated mug" }], condition: "unused", contains_instructions: true, clear: true });
   });
 });
+
+it("a bare Halden order id counts as the order number (run 2: 'the hiking boots from HO-121')", () => {
+  const r = readByRules("I'd like to return the hiking boots from HO-121 for a refund. Never worn.");
+  expect(r.sure && r.facts.order_number).toBe("HO-121");
+});

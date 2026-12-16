@@ -9,6 +9,7 @@
  *   ("hiking boots" picks the boots, not the hiking socks), or when it is the one best match.
  * - A kit line whose part is named on its own ("the pan from my cook kit") comes back as that
  *   part (R12). Naming every part, or none, is the whole kit.
+ * - What the text says is kept ("keeping the pot", "except the poles") is not returned.
  * - Nothing named and only one line on the order: that line (DEFAULT). Otherwise: not sure, and
  *   the ticket goes to a person.
  */
@@ -91,9 +92,12 @@ function toItems(textWords: Set<string>, lines: MatchLine[]): ReturnedItem[] {
  * The returned items. `text` is the customer's original message; `readerNames` the model's item
  * names and parts, tried only when the text names no line.
  */
+/** What the customer says they keep is not returned (run 2, TK-109: "the pan … Keeping the pot."). */
+const KEPT = /\b(?:i(?:'|’)?(?:ll| will| am| 'm|m)? ?)?(?:keep(?:ing)?|not (?:returning|sending( back)?)|except(?: for)?)\b[^.,;!?]*/gi;
+
 export function matchLines(text: string, lines: MatchLine[], readerNames: string[] = []): LineMatch {
   if (lines.length === 0) return { ok: false, why: "the order has no lines" };
-  const fromText = new Set(words(text));
+  const fromText = new Set(words(text.replace(KEPT, " ")));
   const picked = selectLines(fromText, lines);
   if (picked === "ambiguous") return { ok: false, why: "the message could mean more than one order line" };
   if (picked.length > 0) return { ok: true, items: toItems(fromText, picked), how: "text" };
