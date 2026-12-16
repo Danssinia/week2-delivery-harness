@@ -9,6 +9,11 @@
  *
  * - "The same request_id twice returns the first result and changes nothing": the first answer
  *   is stored in memory; a repeat gets it back, runs no handler and writes no delivery record.
+ * - A re-send under a new request_id names the original in `payload.repeat_of` (factory-contract-
+ *   check run: {"order_id":"CKO-1","repeat_of":"CK-1","ticket_id":"CK-1"}). It gets the original's
+ *   stored decision (status, summary, version) under its own request_id, runs no handler and makes
+ *   no world call ("the same decision when a request is sent again"). If the original is unknown,
+ *   it is served as a new delivery.
  * - Routing by kind: `ticket.created` → the ticket handler; `schedule.<name>` → the schedule
  *   handler. Both are stubs here; ticket 13 adds the real refund desk.
  * - `served_by_version` is the live version when the delivery is taken (src/live-version.ts).
@@ -20,6 +25,7 @@ import { ToolError, type CallContext, type ToolHandler } from "./front-door.js";
 import { liveVersion } from "./live-version.js";
 import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
+import { HALDEN_TICKET_TOOLS, missingTools, worldTools } from "./world-tools.js";
 
 export type DeliveryStatus = "handled" | "deferred" | "rejected";
 
@@ -62,17 +68,35 @@ export interface DeliveryHandlers {
   schedule(name: string, d: Delivery, t: DeliveryTools): Promise<HandlerResult>;
 }
 
-/** Placeholders until ticket 13 (the refund desk). They make no world call. */
-export const stubHandlers: DeliveryHandlers = {
-  async ticketCreated() {
-    return { status: "handled", summary: "not implemented yet" };
-  },
-  // DEFAULT (spec, Refund desk): Halden Trail names no scheduled job; answer handled, log it,
-  // take no action.
-  async schedule(name) {
-    return { status: "handled", summary: `Scheduled job "${name}" noted; no action taken.` };
-  },
-};
+/**
+ * Placeholders until ticket 13 (the refund desk). They make no world call.
+ *
+ * A ticket is never answered `handled` here: nothing was done for it. It is `deferred` with a
+ * summary saying a person must take it (DEFAULT). When the world's tool list is known and lacks a
+ * tool the refund desk needs, the summary and the log name the missing tools.
+ */
+export function createStubHandlers(memory?: Memory, logger?: Logger): DeliveryHandlers {
+  return {
+    async ticketCreated(d) {
+      const missing = memory ? missingTools(worldTools(memory, d.product_id), HALDEN_TICKET_TOOLS) : [];
+      if (missing.length) logger?.event("tools_missing", { product_id: d.product_id, request_id: d.request_id, missing });
+      const ticket = typeof d.payload.ticket_id === "string" ? ` ${d.payload.ticket_id}` : "";
+      return {
+        status: "deferred",
+        summary:
+          `Ticket${ticket} not decided: the refund desk is not built yet (ticket 13), so no money moved and a person must take it (with_person).` +
+          (missing.length ? ` The world also lacks tools it needs: ${missing.join(", ")}.` : ""),
+      };
+    },
+    // DEFAULT (spec, Refund desk): Halden Trail names no scheduled job; answer handled, log it,
+    // take no action.
+    async schedule(name) {
+      return { status: "handled", summary: `Scheduled job "${name}" noted; no action taken.` };
+    },
+  };
+}
+
+export const stubHandlers: DeliveryHandlers = createStubHandlers();
 
 /** One line of the delivery log. */
 export interface DeliveryRecord {
@@ -88,6 +112,16 @@ export interface DeliveryRecord {
   handle_ms: number;
   summary: string;
   world_calls: WorldCallRecord[];
+  /** Set when this delivery re-sent an earlier one (payload.repeat_of) and reused its decision. */
+  repeat_of?: string;
+}
+
+/** What `deliver` answers. */
+interface DeliverAnswer {
+  request_id: string;
+  status: DeliveryStatus;
+  served_by_version: string;
+  summary: string;
 }
 
 export interface DeliverOptions {
@@ -104,7 +138,7 @@ function shorten(summary: string): string {
 
 export function createDeliver(opts: DeliverOptions): ToolHandler {
   const { memory, logger } = opts;
-  const handlers = opts.handlers ?? stubHandlers;
+  const handlers = opts.handlers ?? createStubHandlers(memory, logger);
 
   async function serve(args: Record<string, unknown>, ctx: CallContext, requestId: string) {
     const started = Date.now();
@@ -162,12 +196,41 @@ export function createDeliver(opts: DeliverOptions): ToolHandler {
     return { request_id: requestId, status: result.status, served_by_version, summary };
   }
 
+  /** A re-send (payload.repeat_of): the original's decision under the new request_id. */
+  async function reuse(args: Record<string, unknown>, ctx: CallContext, requestId: string, original: string, first: DeliverAnswer) {
+    logger.event("delivery_repeat_of", { request_id: requestId, repeat_of: original, status: first.status, note: "original decision reused, nothing done" });
+    const record: DeliveryRecord = {
+      request_id: requestId,
+      product_id: String(args.product_id ?? ""),
+      kind: String(args.kind ?? ""),
+      served_by_version: first.served_by_version,
+      status: first.status,
+      time: new Date().toISOString(),
+      virtual_now: String(args.virtual_now ?? ""),
+      message_id: ctx.messageId ?? null,
+      handle_ms: 0,
+      summary: first.summary,
+      world_calls: [],
+      repeat_of: original,
+    };
+    logger.delivery(record as unknown as Record<string, unknown>);
+    return { ...first, request_id: requestId };
+  }
+
   return async (args, ctx) => {
     const requestId = args.request_id;
     if (typeof requestId !== "string" || requestId === "") {
       throw new ToolError("invalid_arguments", "request_id must be a string");
     }
-    const { answer, repeat } = await memory.once("request_id", requestId, () => serve(args, ctx, requestId));
+    const { answer, repeat } = await memory.once("request_id", requestId, () => {
+      const original = isObject(args.payload) ? args.payload.repeat_of : undefined;
+      if (typeof original === "string" && original !== "" && original !== requestId) {
+        const first = memory.firstAnswer<DeliverAnswer>("request_id", original);
+        if (first) return reuse(args, ctx, requestId, original, first);
+        logger.event("delivery_repeat_of_unknown", { request_id: requestId, repeat_of: original, note: "original not seen; served as new" });
+      }
+      return serve(args, ctx, requestId);
+    });
     if (repeat) {
       logger.event("delivery_repeat", {
         request_id: requestId,

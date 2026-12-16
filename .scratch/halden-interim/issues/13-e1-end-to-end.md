@@ -18,3 +18,5 @@
 ## Comments
 
 From ticket 12 (reader → policy mapping to settle here): reader `reason` `wrong_size` and `unclear` (no reason given, e.g. E2) → policy `changed_mind` (not Halden Trail's error); `condition: "unclear"` only comes with Halden Trail's error (E4), where it does not matter; item names (and `part`, E9) must be matched to order lines; gift and dispute come from the order, never from the reader.
+
+From the factory-contract-check run (2026-12-16): the real `ticket.created` payload is only `{order_id, ticket_id}` (a re-send adds `repeat_of`); there is no `text`, so the refund desk must read it with `helpdesk_get_ticket`. World replies are unwrapped by the world client (`{ok, data, error, grade}`). Tool names differ between worlds: check `missingTools(worldTools(memory, product_id), HALDEN_TICKET_TOOLS)` (src/world-tools.ts) and hand the ticket to a person if one is missing. `payload.repeat_of` is already handled in `deliver` (the original decision is reused). Until this ticket, the stub answers `deferred` (never `handled`).

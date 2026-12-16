@@ -1,6 +1,10 @@
 /**
  * An in-memory stand-in for a Sim Hours run's world MCP door (`world.mcp_url`). It records every
  * call with the token that made it, answers like the guide says, and can be told to fail.
+ *
+ * Replies use the real world's envelope, seen in the factory-contract-check run (2026-12-16):
+ * `{ok: true, data, error: null, grade: null}`, or `{ok: false, data: null, error: {code, message}}`.
+ * `view`'s people are under `personas`, as in that run.
  */
 import type { WorldAccess } from "../src/order-flow.js";
 import type { RawToolResult, WorldConnection } from "../src/world-client.js";
@@ -84,7 +88,7 @@ export class FakeWorld {
       case "view":
         return ok({
           brief: "Halden Trail returns desk",
-          people: this.people,
+          personas: this.people,
           clock: { virtual_now: "2026-12-14T08:00:00-05:00" },
           phase: "build",
         });
@@ -116,11 +120,11 @@ export class FakeWorld {
   }
 }
 
-const ok = (v: Record<string, unknown>): RawToolResult => ({
-  structuredContent: v,
-  content: [{ type: "text", text: JSON.stringify(v) }],
-});
-const err = (code: string, message: string, extra: Record<string, unknown> = {}): RawToolResult => ({
-  isError: true,
-  content: [{ type: "text", text: JSON.stringify({ error: { code, message, ...extra } }) }],
-});
+export const ok = (data: Record<string, unknown>): RawToolResult => {
+  const v = { ok: true, data, error: null, grade: null };
+  return { structuredContent: v, content: [{ type: "text", text: JSON.stringify(v) }] };
+};
+export const err = (code: string, message: string, extra: Record<string, unknown> = {}): RawToolResult => {
+  const v = { ok: false, data: null, error: { code, message, ...extra }, grade: null };
+  return { structuredContent: v, content: [{ type: "text", text: JSON.stringify(v) }] };
+};

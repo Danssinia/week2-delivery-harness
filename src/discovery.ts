@@ -9,7 +9,13 @@
  *   still time for the policy pages and mark_build_complete.
  * - `view`'s suggested_questions are logged. DEFAULT: they are also asked, after our own list,
  *   while under the budget (spec: "may be asked if under budget").
- * - A planned person missing from view's people list is not asked; their points keep the DEFAULT.
+ * - Only the people `view` lists are asked, by their ids; never a fixed list. Each planned question
+ *   names the Halden Trail person whose topic it is (rosa: customer operations, tomas: finance,
+ *   ivy: support, sam: IT). If that id is not in view, the question goes to the person whose role
+ *   covers the topic (a specific role first, then an owner or founder, who covers everything);
+ *   if nobody covers it, it is skipped and the point keeps the DEFAULT. A question moved to another
+ *   person drops the planned person's name from its start, and one point is asked of one person
+ *   only once.
  * - Files (conversations/, kept for Final 3's `conversations/`):
  *     <order_id>.jsonl     one line per question: person, question, answer, times, outcome
  *     <order_id>-mold.md   the decisions: each point with its default, the answers, and a status:
@@ -82,22 +88,61 @@ function answerText(result: Record<string, unknown>): string | null {
   return null;
 }
 
-interface Person {
+export interface Person {
   id: string;
+  name: string;
+  role: string;
   suggested: string[];
 }
 
-/** view's people: [{id, display_name, role, suggested_questions}] (guide). */
-function peopleFrom(view: Record<string, unknown>): Person[] | undefined {
+/**
+ * view's people: [{id, display_name, role, suggested_questions}] (guide). The real view (already
+ * unwrapped from {ok, data}) has them under `personas`, e.g.
+ * {"id":"sam","display_name":"Sam · Shop owner","role":"shop-owner","suggested_questions":[]}.
+ */
+export function peopleFrom(view: Record<string, unknown>): Person[] | undefined {
   const list = view.people ?? view.personas;
   if (!Array.isArray(list)) return undefined;
   return list
     .filter((p): p is Record<string, unknown> => typeof p === "object" && p !== null)
     .map((p) => ({
       id: String(p.id ?? p.persona_id ?? ""),
+      name: String(p.display_name ?? p.name ?? ""),
+      role: String(p.role ?? ""),
       suggested: Array.isArray(p.suggested_questions) ? p.suggested_questions.filter((q): q is string => typeof q === "string") : [],
     }))
     .filter((p) => p.id);
+}
+
+/** The topic each planned Halden Trail person covers, as words to find in a role or name. */
+const TOPIC_ROLES: Record<string, RegExp> = {
+  rosa: /operations|\bops\b|head of|manager|director|success/i,
+  tomas: /financ|account|billing|payment|money|\bcfo\b|controller/i,
+  ivy: /support|customer service|service desk|help ?desk|agent|returns/i,
+  sam: /\bit\b|tech|system|engineer|developer|infra|platform/i,
+};
+/** Someone who covers every topic when no specific role does. */
+const COVERS_ALL = /owner|founder|\bceo\b|proprietor|general manager/i;
+
+/**
+ * Who to ask a question planned for `planned`: that id if view lists it, else the person whose
+ * role covers the topic, else an owner or founder, else nobody (the point keeps the DEFAULT).
+ */
+export function personFor(planned: string, people: Person[]): Person | undefined {
+  const exact = people.find((p) => p.id === planned);
+  if (exact) return exact;
+  const topic = TOPIC_ROLES[planned];
+  const text = (p: Person) => `${p.role} ${p.name}`;
+  return (topic && people.find((p) => topic.test(text(p)))) || people.find((p) => COVERS_ALL.test(text(p)));
+}
+
+/** A planned question moved to someone else: drop the planned person's name from its start. */
+function readdress(question: string, planned: string, to: string): string {
+  if (planned === to) return question;
+  const names: Record<string, string> = { rosa: "Rosa", tomas: "Tom[aá]s", ivy: "Ivy", sam: "Sam" };
+  const re = new RegExp(`^\\s*${names[planned] ?? planned}\\s*,\\s*`, "i");
+  const rest = question.replace(re, "");
+  return rest === question ? question : rest.charAt(0).toUpperCase() + rest.slice(1);
 }
 
 export function renderMold(
@@ -154,14 +199,23 @@ export function createDiscovery(opts: DiscoveryOptions): Discover {
     const suggested = (people ?? []).flatMap((p) => p.suggested.map((q) => ({ person: p.id, question: q })));
     logger.event("discovery_people", { ...ids, people: people?.map((p) => p.id) ?? null, suggested_questions: suggested });
 
-    const known = people ? new Set(people.map((p) => p.id)) : undefined;
     const queue: Array<{ point: string; person: string; question: string; source: QaRecord["source"] }> = [];
-    for (const q of script) {
-      if (known && !known.has(q.person)) {
-        logger.event("discovery_person_missing", { ...ids, person: q.person, point: q.point });
-        continue;
+    if (!people || people.length === 0) {
+      // Nobody to ask: every point keeps its DEFAULT. Never guess ids.
+      logger.event("discovery_no_people", { ...ids, note: "view lists no people; every point keeps its DEFAULT" });
+    } else {
+      const asked = new Set<string>();
+      for (const q of script) {
+        const to = personFor(q.person, people);
+        if (!to) {
+          logger.event("discovery_person_missing", { ...ids, person: q.person, point: q.point, note: "nobody covers this topic; DEFAULT kept" });
+          continue;
+        }
+        if (asked.has(`${to.id}\u0000${q.point}`)) continue;
+        asked.add(`${to.id}\u0000${q.point}`);
+        if (to.id !== q.person) logger.event("discovery_rerouted", { ...ids, point: q.point, planned: q.person, to: to.id, role: to.role });
+        queue.push({ point: q.point, person: to.id, question: readdress(q.question, q.person, to.id), source: "script" });
       }
-      queue.push({ ...q, source: "script" });
     }
     if (opts.askSuggested ?? true) {
       const planned = new Set(queue.map((q) => q.question.trim().toLowerCase()));

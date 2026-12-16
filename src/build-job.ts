@@ -17,6 +17,7 @@ import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
 import type { BuildJob, OrderRecord } from "./order-flow.js";
 import { createWorldClient, WorldError, type WorldClient, type WorldConnection } from "./world-client.js";
+import { HALDEN_TICKET_TOOLS, missingTools, POLICY_TOOLS, rememberWorldTools } from "./world-tools.js";
 import type { WorldAccess } from "./order-flow.js";
 
 export const RELEASE_VERSION = "1.0.0";
@@ -117,7 +118,17 @@ export function createBuildJob(opts: BuildJobOptions): BuildJob {
         logger.event("world_tools_failed", { ...ids, error: String(err) });
         return [];
       });
-      if (tools.length > 0) logger.event("world_tools", { ...ids, tools });
+      if (tools.length > 0) {
+        const names = tools.map((t) => t.name);
+        logger.event("world_tools", { ...ids, tools });
+        logger.event("world_tool_names", {
+          ...ids,
+          names,
+          missing_for_halden: missingTools(names, HALDEN_TICKET_TOOLS),
+          policy_pages: POLICY_TOOLS.every((t) => names.includes(t)),
+        });
+        rememberWorldTools(memory, order.product_id, names);
+      }
 
       // 2. discovery (ticket 07).
       if (opts.discover) {
@@ -126,11 +137,13 @@ export function createBuildJob(opts: BuildJobOptions): BuildJob {
         await opts.discover({ order, world, view, clock });
       }
 
-      // 3. the policy pages. DEFAULT: a failure here is logged and the build goes on; the rules
-      //    R1-R12 from the brief are in code either way.
+      // 3. the policy pages, when the world offers them. DEFAULT: optional; a failure here is
+      //    logged and the build goes on; the rules R1-R12 from the brief are in code either way.
       step("policy");
       setState("building", { stage: "policy pages" });
-      try {
+      const offersPolicy = tools.length === 0 || tools.some((t) => t.name === "policy_list");
+      if (!offersPolicy) logger.event("world_policy_skipped", { ...ids, note: "the world offers no policy_list; policy pages are optional" });
+      else try {
         const list = await world.call("policy_list");
         logger.event("world_policy_list", { ...ids, result: list });
         const readSchema = tools.find((t) => t.name === "policy_read")?.inputSchema;

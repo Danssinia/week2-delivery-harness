@@ -11,7 +11,11 @@
  *   here, before anything is sent.
  * - 503s are retried with short pauses, inside a time budget, with the same arguments (and so the
  *   same idempotency key). Sam: "the help desk sometimes returns 503, so retry."
- * - Every call is logged (tool, outcome, time), never the token.
+ * - Every reply is unwrapped here, in one place (`parse`): the world answers
+ *   `{ok, data, error, grade}` (seen in the factory-contract-check run, 2026-12-16). `ok: false` is
+ *   a WorldError with the error's code and message; otherwise the caller gets `data`.
+ * - Every call is logged (tool, outcome, time), never the token, and every raw reply goes to
+ *   `world-replies.jsonl` with secrets masked, so we can always see what came back.
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -104,19 +108,52 @@ export const RETRY_PAUSES_MS = [500, 1_000, 2_000, 4_000];
 /** DEFAULT: one world call may take up to 30 s in all, retries included. */
 export const DEFAULT_BUDGET_MS = 30_000;
 
-function parse(tool: string, r: RawToolResult): Record<string, unknown> {
-  let value: unknown = r.structuredContent;
-  let text: string | undefined;
-  if (value === undefined && Array.isArray(r.content)) {
-    text = (r.content.find((c: { type?: string }) => c?.type === "text") as { text?: string } | undefined)?.text;
+/** The reply's body: structuredContent, or the JSON in its first text content. */
+function body(r: RawToolResult): { value: unknown; text?: string } {
+  if (r.structuredContent !== undefined) return { value: r.structuredContent };
+  if (Array.isArray(r.content)) {
+    const text = (r.content.find((c: { type?: string }) => c?.type === "text") as { text?: string } | undefined)?.text;
     if (text !== undefined) {
       try {
-        value = JSON.parse(text);
+        return { value: JSON.parse(text), text };
       } catch {
-        value = { text };
+        return { value: { text }, text };
       }
     }
   }
+  return { value: undefined };
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Is this the world's envelope `{ok, data, error, grade}`? */
+function isEnvelope(v: unknown): v is { ok: boolean; data?: unknown; error?: unknown; grade?: unknown } {
+  return isObj(v) && typeof v.ok === "boolean" && ("data" in v || "error" in v);
+}
+
+/**
+ * The one place a world reply is read. Unwraps `{ok, data, error, grade}`: `ok: false` throws a
+ * WorldError (code and message from `error`); `ok: true` returns `data` (an object; a list or a
+ * plain value comes back as `{value}`). A reply without the envelope is read as before.
+ */
+export function parse(tool: string, r: RawToolResult): Record<string, unknown> {
+  const { value: raw, text } = body(r);
+  if (isEnvelope(raw)) {
+    if (!raw.ok || r.isError) {
+      const e = raw.error;
+      const code = (isObj(e) && typeof e.code === "string" && e.code) || (typeof e === "string" && e) || "not_ok";
+      const message = (isObj(e) && typeof e.message === "string" && e.message) || (typeof e === "string" ? e : JSON.stringify(e ?? raw));
+      throw new WorldError(tool, code, message, raw);
+    }
+    const data = raw.data;
+    if (isObj(data)) return data;
+    return data === undefined || data === null ? {} : { value: data };
+  }
+  return parseLegacy(tool, r, raw, text);
+}
+
+function parseLegacy(tool: string, r: RawToolResult, raw: unknown, text: string | undefined): Record<string, unknown> {
+  const value = raw;
   const obj = (typeof value === "object" && value !== null ? value : { value }) as Record<string, unknown>;
   // A tool error can come as isError, or as a body {"error": {...}} (shapes are not documented).
   const errObj = obj.error;
@@ -205,7 +242,11 @@ export function createWorldClient(opts: WorldClientOptions): WorldClient {
         const left = budget - (now() - started);
         try {
           const c = await connection();
-          const result = parse(tool, await c.callTool(tool, sent, Math.max(1_000, Math.min(o.attemptTimeoutMs ?? left, left))));
+          const raw = await c.callTool(tool, sent, Math.max(1_000, Math.min(o.attemptTimeoutMs ?? left, left)));
+          // structuredContent when there is one (the text content repeats it), else the content.
+          const reply = raw.structuredContent !== undefined ? { structuredContent: raw.structuredContent, isError: raw.isError } : raw;
+          logger.worldReply({ ...opts.context, role: access.role, tool, attempt: attempts, args: sent, reply });
+          const result = parse(tool, raw);
           finish("ok");
           return result;
         } catch (err) {

@@ -62,7 +62,12 @@ group("deliver", () => {
   it("answers with request_id, status, served_by_version and a summary", async () => {
     const h = start();
     expect(await h.call(ticket("r-1"))).toEqual({
-      output: { request_id: "r-1", status: "handled", served_by_version: "1.0.0", summary: "not implemented yet" },
+      output: {
+        request_id: "r-1",
+        status: "deferred",
+        served_by_version: "1.0.0",
+        summary: expect.stringMatching(/not decided.*ticket 13.*with_person/),
+      },
     });
   });
 
