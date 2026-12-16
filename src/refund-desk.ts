@@ -313,6 +313,12 @@ function ticketOps(o: OpsOptions) {
     try {
       const r = await client.call(tool, sent, opts);
       o.record({ tool, args: logged, outcome: "ok" });
+      // Run-1 fix 6: each tool's first real reply in a run is logged whole (masked).
+      const seen = runKey(runId, `shape:${tool}`);
+      if (!memory.get("world_shape_seen", seen)) {
+        memory.put("world_shape_seen", seen, { at: new Date().toISOString() });
+        logger.event("world_reply_first_shape", { ...ctx, tool, args: sent, reply: maskSecrets(r) });
+      }
       return r;
     } catch (err) {
       o.record({ tool, args: logged, outcome: err instanceof WorldError ? `error:${err.code}` : `failed:${String(err).slice(0, 200)}` });
@@ -420,30 +426,33 @@ function ticketOps(o: OpsOptions) {
       results.push({ key, line: lineName(l), amount: l.amount_cents, reply: r });
     }
     if (shippingCents > 0) {
-      // D17: the original shipping fee, refunded once per return as its own amount.
-      // DEFAULT (the guide does not say how shipping is refunded): its own payments_refund with
-      // line_id "shipping". A refusal ends with a note and with_person.
-      const ship = { line_id: "shipping" };
+      // D17: the original shipping fee, refunded once per return as its own amount, on the
+      // shipping line ("SHIP is the shipping fee", the payments tools' schemas). A refusal ends
+      // with a note and with_person.
+      const ship = { line_id: order.shipping_line_id };
       if (doneBefore(orderId, ship, "refund")) skip(`refund shipping ${shippingCents}`, "our record");
       else {
         const key = lineKey(ship, "refund");
-        const r = await call("payments_refund", { order_id: orderId, line_id: "shipping", amount: shippingCents, reason: `${why} Original shipping fee (R5).` }, key, ["reason"]);
+        const r = await call("payments_refund", { order_id: orderId, line_id: ship.line_id, amount: shippingCents, reason: `${why} Original shipping fee (R5).` }, key, ["reason"]);
         markDone(orderId, ship, "refund", shippingCents);
         done.push(`refunded shipping ${shippingCents}`);
-        results.push({ key, line: "shipping", amount: shippingCents, reply: r });
+        results.push({ key, line: ship.line_id, amount: shippingCents, reply: r });
       }
     }
     return results;
   }
 
-  async function payCredit(why: string, lines: LineAmount[], orderId: string) {
+  /** Store credit per line; payments_credit takes the customer id who receives it (its schema). */
+  async function payCredit(why: string, lines: LineAmount[], order: OrderView) {
+    const orderId = order.order_id;
     for (const l of lines) {
       if (l.amount_cents <= 0) continue;
       if (doneBefore(orderId, l, "credit")) {
         skip(`credit ${l.amount_cents} on ${lineName(l)}`, "our record");
         continue;
       }
-      await call("payments_credit", { order_id: orderId, line_id: l.line_id, amount: l.amount_cents, reason: why, part_id: l.part_id }, lineKey(l, "credit"), ["part_id", "line_id", "reason"]);
+      if (!order.customer_id) throw new ToPerson(`order ${orderId} names no customer id, which store credit needs`);
+      await call("payments_credit", { order_id: orderId, line_id: l.line_id, amount: l.amount_cents, customer: order.customer_id, reason: why, part_id: l.part_id }, lineKey(l, "credit"), ["part_id", "reason"]);
       markDone(orderId, l, "credit", l.amount_cents);
       done.push(`credited ${l.amount_cents} on ${lineName(l)}`);
     }
@@ -724,7 +733,8 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
           items = match.items.map((i) => (facts.parts_missing ? { ...i, missing_parts: true } : i));
 
           // 4. R11's count: this customer's returns in the last 90 days (earlier ones only, D3).
-          const customer = order.customer_id ?? order.customer_email;
+          // The help desk's own customer id first (run 1: ticket.customer, e.g. "cust-131").
+          const customer = ticket.customer_id ?? order.customer_id ?? order.customer_email;
           if (!customer) return await toPerson("the order names no customer, so the returns count (R11) is unknown");
           const returnsData = await call("helpdesk_customer_returns", { customer, days: RETURNS_DAYS });
           const { count: returns, guesses } = readReturnsCount(returnsData, ticketId);
@@ -797,8 +807,11 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
       }
       if (!order && payloadOrder) order = await getOrder(payloadOrder);
       const emails = [facts.email, ticket.requester_email].filter((e): e is string => Boolean(e)).map((e) => e.toLowerCase());
-      if (!order && !payloadOrder && facts.email) {
-        const found = await call("payments_find_orders", { email: facts.email });
+      // R9 by email (run-1 fix 4): the email in the text, else the ticket's own (ticket.email);
+      // payments_find_orders takes `query`.
+      const lookup = facts.email ?? ticket.requester_email;
+      if (!order && !payloadOrder && lookup) {
+        const found = await call("payments_find_orders", { query: lookup });
         const { ids, guesses } = readOrderIds(found);
         shapeGuessed("payments_find_orders", guesses, found);
         if (ids.length === 1) order = await getOrder(ids[0]!);
@@ -935,7 +948,7 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
           // R8: a gift recipient gets store credit only.
           const text = `We have issued ${dollars(dec.total_cents)} in store credit for ${names(order, dec.lines)}.`;
           if (dec.approval_needed) return await requestApproval(dec, dec, order!, "credit", dec.rules, text);
-          await payCredit(reason(dec), dec.lines, order!.order_id);
+          await payCredit(reason(dec), dec.lines, order!);
           await reply("credit", replyText(text, dec));
           await setStatus("solved");
           return { summary: `store credit ${moneyText(dec)}; replied; solved`, worldStatus: "solved" };
@@ -1057,7 +1070,9 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
         if (pending.kind === "refund") {
           paid = await payApproved(ops, pending, runId);
         } else {
-          await ops.payCredit(pending.pay_reason, pending.lines, pending.order_id);
+          const order = await ops.getOrder(pending.order_id);
+          if (!order) throw new Error(`order ${pending.order_id} not found`);
+          await ops.payCredit(pending.pay_reason, pending.lines, order);
           paid = `credited ${dollars(pending.total_cents)}`;
         }
         await ops.reply(`approved-${pending.kind}`, pending.reply_text);

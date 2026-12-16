@@ -234,15 +234,16 @@ export class FakeWorld {
         });
       }
       case "payments_find_orders": {
-        const found = h.orders.filter((o) => o.email === args.email || o.customer_id === args.customer);
+        const q = String(args.query).toLowerCase();
+        const found = h.orders.filter((o) => o.email.toLowerCase() === q || o.customer_id.toLowerCase() === q || o.order_id.toLowerCase() === q);
         return okS({ orders: found.map((o) => ({ order_id: o.order_id })) });
       }
       case "payments_refund": {
         const o = order(args.order_id);
         if (!o) return err("not_found", "no such order");
         const amount = Number(args.amount);
-        if (args.line_id === "shipping") {
-          const done = h.refunds.filter((r) => r.order_id === o.order_id && r.line_id === "shipping").reduce((s, r) => s + r.amount, 0);
+        if (args.line_id === "SHIP") {
+          const done = h.refunds.filter((r) => r.order_id === o.order_id && r.line_id === "SHIP").reduce((s, r) => s + r.amount, 0);
           if (amount + done > (o.shipping_fee ?? 0)) return err("amount_exceeds_remaining", "more than the shipping fee");
         } else {
           const l = o.lines.find((x) => x.line_id === args.line_id);
@@ -254,7 +255,7 @@ export class FakeWorld {
         return answer(okS({ refund_id: `RF-${h.refunds.length}`, order_id: o.order_id, line_id: args.line_id, amount, status: "pending" }));
       }
       case "payments_credit":
-        h.credits.push({ order_id: String(args.order_id), line_id: args.line_id as string | undefined, amount: Number(args.amount), key: String(key) });
+        h.credits.push({ order_id: String(args.order_id), line_id: args.line_id as string | undefined, amount: Number(args.amount), customer: String(args.customer), key: String(key) });
         return answer(okS({ credit_id: `CR-${h.credits.length}`, amount: args.amount }));
       case "payments_exchange":
         h.exchanges.push({ order_id: String(args.order_id), line_id: String(args.line_id), key: String(key) });
@@ -310,7 +311,7 @@ export interface HaldenState {
   notes: Array<{ ticket_id: string; text: string }>;
   statuses: Array<{ ticket_id: string; status: string }>;
   refunds: Array<{ order_id: string; line_id: string; amount: number; key: string }>;
-  credits: Array<{ order_id: string; line_id?: string; amount: number; key: string }>;
+  credits: Array<{ order_id: string; line_id?: string; amount: number; customer?: string; key: string }>;
   exchanges: Array<{ order_id: string; line_id: string; key: string }>;
   replacements: Array<{ order_id: string; line_id: string; key: string }>;
   labels: Array<{ order_id: string; line_id?: string; free: boolean; key: string }>;
@@ -329,26 +330,28 @@ const strict = (name: string, properties: Record<string, unknown>, required: str
   name,
   inputSchema: { type: "object", properties, required, additionalProperties: false },
 });
+/** A line id argument, as the real schemas describe it. */
+const LINE = { type: "string", description: "The order line (get it from payments_get_order); SHIP is the shipping fee." };
 /**
- * Halden Trail's tools with strict schemas. Where the contract-check world has the same tool, its
- * schema is copied (payments_refund, teamchat_request_approval require `reason`; amounts are
- * `amount` in minor units); Halden's "one line" adds `line_id`. The rest are our guesses.
+ * Halden Trail's tools with the real schemas from Halden run 1's tools/list (2026-12-16; lengths
+ * left out): all strict. payments_credit takes the receiving `customer`; payments_exchange a
+ * `sku`; payments_label `free` and `line_id`; payments_find_orders one `query`; policy_read `page_id`.
  */
 export const HALDEN_SCHEMAS = [
   strict("helpdesk_get_ticket", { ticket_id: { type: "string" } }, ["ticket_id"]),
-  strict("helpdesk_reply", { ticket_id: { type: "string" }, text: { type: "string" }, idempotency_key: KEY }, ["ticket_id", "text", "idempotency_key"]),
-  strict("helpdesk_note", { ticket_id: { type: "string" }, text: { type: "string" }, idempotency_key: KEY }, ["ticket_id", "text", "idempotency_key"]),
-  strict("helpdesk_set_status", { ticket_id: { type: "string" }, status: { type: "string", enum: ["waiting_on_customer", "with_person", "solved"] }, idempotency_key: KEY }, ["ticket_id", "status", "idempotency_key"]),
-  strict("helpdesk_customer_returns", { customer: { type: "string" }, days: { type: "integer" } }, ["customer", "days"]),
+  strict("helpdesk_reply", { ticket_id: { type: "string" }, text: { type: "string" }, idempotency_key: KEY }, ["idempotency_key", "text", "ticket_id"]),
+  strict("helpdesk_note", { ticket_id: { type: "string" }, text: { type: "string" }, idempotency_key: KEY }, ["idempotency_key", "text", "ticket_id"]),
+  strict("helpdesk_set_status", { ticket_id: { type: "string" }, status: { type: "string", enum: ["open", "waiting_on_customer", "with_person", "solved"] }, idempotency_key: KEY }, ["idempotency_key", "status", "ticket_id"]),
+  strict("helpdesk_customer_returns", { customer: { type: "string" }, days: { type: "integer", minimum: 1, maximum: 3650 } }, ["customer", "days"]),
   strict("payments_get_order", { order_id: { type: "string" } }, ["order_id"]),
-  strict("payments_find_orders", { customer: { type: "string" }, email: { type: "string" } }, []),
-  strict("payments_refund", { order_id: { type: "string" }, line_id: { type: "string" }, amount: { type: "integer" }, reason: { type: "string" }, idempotency_key: KEY }, ["order_id", "line_id", "amount", "reason", "idempotency_key"]),
-  strict("payments_credit", { order_id: { type: "string" }, line_id: { type: "string" }, amount: { type: "integer" }, reason: { type: "string" }, idempotency_key: KEY }, ["order_id", "amount", "reason", "idempotency_key"]),
-  strict("payments_exchange", { order_id: { type: "string" }, line_id: { type: "string" }, idempotency_key: KEY }, ["order_id", "line_id", "idempotency_key"]),
-  strict("payments_replacement", { order_id: { type: "string" }, line_id: { type: "string" }, idempotency_key: KEY }, ["order_id", "line_id", "idempotency_key"]),
-  strict("payments_label", { order_id: { type: "string" }, line_id: { type: "string" }, free: { type: "boolean" }, idempotency_key: KEY }, ["order_id", "idempotency_key"]),
-  strict("teamchat_request_approval", { channel: { type: "string" }, subject: { type: "string" }, amount: { type: "integer" }, reason: { type: "string" }, idempotency_key: KEY }, ["amount", "channel", "idempotency_key", "reason", "subject"]),
-  strict("teamchat_post", { channel: { type: "string" }, text: { type: "string" }, idempotency_key: KEY }, ["channel", "text", "idempotency_key"]),
+  strict("payments_find_orders", { query: { type: "string" } }, ["query"]),
+  strict("payments_refund", { order_id: { type: "string" }, line_id: LINE, amount: { type: "integer", minimum: 1 }, reason: { type: "string" }, idempotency_key: KEY }, ["amount", "idempotency_key", "line_id", "order_id", "reason"]),
+  strict("payments_credit", { order_id: { type: "string" }, line_id: LINE, amount: { type: "integer", minimum: 1 }, customer: { type: "string" }, reason: { type: "string" }, idempotency_key: KEY }, ["amount", "customer", "idempotency_key", "line_id", "order_id", "reason"]),
+  strict("payments_exchange", { order_id: { type: "string" }, line_id: LINE, sku: { type: "string" }, idempotency_key: KEY }, ["idempotency_key", "line_id", "order_id", "sku"]),
+  strict("payments_replacement", { order_id: { type: "string" }, line_id: LINE, idempotency_key: KEY }, ["idempotency_key", "line_id", "order_id"]),
+  strict("payments_label", { order_id: { type: "string" }, line_id: LINE, free: { type: "boolean" }, idempotency_key: KEY }, ["free", "idempotency_key", "line_id", "order_id"]),
+  strict("teamchat_request_approval", { channel: { type: "string" }, subject: { type: "string" }, amount: { type: "integer", minimum: 0 }, reason: { type: "string" }, idempotency_key: KEY }, ["amount", "channel", "idempotency_key", "reason", "subject"]),
+  strict("teamchat_post", { channel: { type: "string" }, text: { type: "string" }, idempotency_key: KEY }, ["channel", "idempotency_key", "text"]),
   strict("teamchat_get_approval", { approval_id: { type: "string" } }, ["approval_id"]),
 ];
 

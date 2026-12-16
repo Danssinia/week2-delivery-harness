@@ -51,7 +51,7 @@ describe("brief examples through the fake world", () => {
     s.ticket("T-4", text("E4"), order({ order_id: "HT-10477", delivered_at: "2026-12-10", shipping_fee: 695, lines: [{ line_id: "L1", name: "Beacon Headlamp", paid: 4500 }] }));
     const r = await s.send("T-4", "HT-10477", { virtual_now: "2026-12-11T09:00:00-05:00" });
     expect(r.status).toBe("handled");
-    expect(s.h.refunds.map((x) => [x.line_id, x.amount])).toEqual([["L1", 4500], ["shipping", 695]]);
+    expect(s.h.refunds.map((x) => [x.line_id, x.amount])).toEqual([["L1", 4500], ["SHIP", 695]]);
     expect(s.h.refunds.reduce((t, x) => t + x.amount, 0)).toBe(5195);
     expect(s.h.labels).toEqual([]);
     expect(s.h.replies[0]!.text).toMatch(/out of stock.*\$51\.95/s);
@@ -87,12 +87,35 @@ describe("brief examples through the fake world", () => {
     expect(s.h.statuses).toEqual([{ ticket_id: "T-6", status: "waiting_on_customer" }]);
   });
 
+  it("TK-106 (run 1): no order id anywhere; the ticket's own email finds the order (payments_find_orders {query}) → R9 met, refunded", async () => {
+    const s = setup();
+    s.h.orders.push(order({ order_id: "HO-106", email: "kim.ross@example.com", delivered_at: "2026-12-05", shipping_fee: 500, lines: [{ line_id: "L1", name: "Camp Stove", paid: 6000 }] }));
+    s.ticket("TK-106", "I want to return the camp stove, never used, I changed my mind.", undefined, "kim.ross@example.com");
+    const r = await s.send("TK-106", undefined);
+    expect(s.world.callsTo("payments_find_orders").map((c) => c.args)).toEqual([{ query: "kim.ross@example.com" }]);
+    expect(r.status).toBe("handled");
+    expect(s.h.refunds).toEqual([{ order_id: "HO-106", line_id: "L1", amount: 5200, key: "run-A:TK-106:L1:refund" }]);
+    expect(s.world.callsTo("helpdesk_customer_returns")[0]!.args).toEqual({ customer: "C-HO-106", days: 90 });
+  });
+
+  it("each tool's first real reply in a run is logged whole, once", async () => {
+    const s = setup();
+    s.ticket("T-1", text("E1"), order({ order_id: "HT-10421", delivered_at: "2026-12-01", shipping_fee: 695, lines: [{ line_id: "L1", name: "Ridge Rain Jacket", paid: 18000 }] }));
+    s.ticket("T-2", text("E1"), order({ order_id: "HT-10422", delivered_at: "2026-12-01", shipping_fee: 695, lines: [{ line_id: "L1", name: "Ridge Rain Jacket", paid: 18000 }] }));
+    await s.send("T-1", "HT-10421");
+    await s.send("T-2", "HT-10422");
+    const first = s.log.events.filter((e) => e.event === "world_reply_first_shape");
+    expect(first.filter((e) => e.tool === "payments_get_order")).toHaveLength(1);
+    expect(first.filter((e) => e.tool === "helpdesk_get_ticket")).toHaveLength(1);
+    expect(first.find((e) => e.tool === "payments_get_order")).toMatchObject({ reply: { order_id: "HT-10421", lines: expect.any(Array) } });
+  });
+
   it("E7: store credit of $82 to the gift recipient (R8, R5), solved", async () => {
     const s = setup();
     s.ticket("T-7", text("E7"), order({ order_id: "HT-10350", gift: true, delivered_at: "2026-12-04", lines: [{ line_id: "L1", name: "Polar Fleece", paid: 9000 }] }));
     const r = await s.send("T-7", "HT-10350");
     expect(r.status).toBe("handled");
-    expect(s.h.credits).toEqual([{ order_id: "HT-10350", line_id: "L1", amount: 8200, key: "run-A:T-7:L1:credit" }]);
+    expect(s.h.credits).toEqual([{ order_id: "HT-10350", line_id: "L1", amount: 8200, customer: "C-HT-10350", key: "run-A:T-7:L1:credit" }]);
     expect(s.h.refunds).toEqual([]);
     expect(s.h.replies[0]!.text).toMatch(/\$82\.00 in store credit.*R8:.*R5:/s);
     expect(s.h.statuses).toEqual([{ ticket_id: "T-7", status: "solved" }]);

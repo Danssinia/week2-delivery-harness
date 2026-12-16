@@ -1,33 +1,22 @@
 /**
  * Reading Halden Trail's world replies, and fitting our call arguments to its tools' schemas.
  *
- * EXACT (from docs/simhours-factory-contract.md and the brief):
- * - every reply is `{ok, data, error, grade}`; the world client unwraps it, so these readers get `data`.
- * - helpdesk_get_ticket(ticket_id) → `{ticket_id, ticket, text, replies, merged_into}`; "Always read
- *   the top-level text field (routine tickets keep ticket.text empty …)".
- * - payments_get_order → "lines: paid, list_price, kit parts, final_sale, refunded, remaining;
- *   order gift, dispute_open"; amounts in US cents.
- * - helpdesk_customer_returns(customer, days).
- * - helpdesk_set_status: waiting_on_customer, with_person, solved.
- * - "Inspect tools/list on world.mcp_url for exact JSON Schemas": `fitArgs` uses each tool's
- *   inputSchema at run time, so argument names come from the world itself.
- * - Same-named tools in the contract-check world's tools/list (2026-12-16; "same names on factory
- *   practice copy and app live copy"): helpdesk_reply {ticket_id, text, idempotency_key};
- *   helpdesk_set_status {ticket_id, status, idempotency_key}; payments_refund {order_id, amount
- *   ("Minor units"), reason, idempotency_key}, all required; teamchat_request_approval {channel,
- *   subject, amount, reason, idempotency_key}, all required; teamchat_post {channel, text,
- *   idempotency_key}. Our canonical names follow these.
+ * SEEN in Halden run 1 (2026-12-16):
+ * - every app reply is `{ok, data: {status, replayed, response, tool}}`; the world client unwraps
+ *   both, so these readers get `response`.
+ * - helpdesk_get_ticket → `{merged_into, notes, replies, text, ticket: {id, customer, email,
+ *   order_id, channel, text, status, created_at}, ticket_id}`. `customer` is an id ("cust-131");
+ *   `created_at` carries an offset ("2026-12-14T08:10:00-05:00").
+ * - tools/list (all strict): payments_find_orders {query}; payments_credit needs `customer` and
+ *   `line_id`; payments_exchange `sku`; payments_label `free` and `line_id`; "SHIP is the
+ *   shipping fee" line; policy_read {page_id}; helpdesk_set_status also takes "open".
  *
- * GUESSES (the guide does not name them; each reader tries the likely names, logs the full
- * masked reply when it had to guess, and refuses rather than guesses an amount):
- * - payments_get_order: the line id (`line_id`), line name (`name`), the kit parts list
- *   (`kit_parts`) and each part's id and name, the delivery date (`delivered_on`), the shipping fee
- *   (`shipping_fee`), the customer's email and id.
- * - helpdesk_customer_returns' reply (a `returns` list, or a `count`).
- * - payments_find_orders' argument and reply; the requester email on a ticket.
- * - payments_refund's line field ("one line"), and the arguments of payments_credit,
- *   payments_exchange, payments_replacement, payments_label and helpdesk_note (fitted from the
- *   schema at run time).
+ * NOT SEEN yet (no payments call was made in run 1), so `readOrder` accepts the likely names and
+ * the desk logs each tool's first reply whole:
+ * - payments_get_order: the guide says "lines: paid, list_price, kit parts, final_sale, refunded,
+ *   remaining; order gift, dispute_open"; the line id and name, the kit parts list, the delivery
+ *   date, the shipping fee and the customer's id and email are guesses.
+ * - helpdesk_customer_returns' and payments_find_orders' replies.
  */
 import type { KitPart, OrderFacts, OrderLine } from "./returns-policy.js";
 
@@ -66,6 +55,8 @@ export interface TicketView {
   requester_email?: string;
   /** Set when the ticket was merged into another. */
   merged_into?: string;
+  /** The help desk's customer id (`ticket.customer`, e.g. "cust-131"): helpdesk_customer_returns takes it. */
+  customer_id?: string;
   /** When the ticket opened (`ticket.created_at`, e.g. "2026-12-14T08:10:00-05:00"): D5 picks the policy version by it. */
   created_at?: string;
   /** Fields the guide does not name that were missing or read by a likely name. */
@@ -85,6 +76,8 @@ export function readTicket(data: Record<string, unknown>, ticketId: string): Tic
     str(data.requester_email ?? data.customer_email ?? data.email);
   const view: TicketView = { ticket_id: str(data.ticket_id) ?? ticketId, text, guesses: f.guesses };
   if (email && email.includes("@")) view.requester_email = email;
+  const cust = typeof inner.customer === "string" ? str(inner.customer) : str(customer.id ?? customer.customer_id ?? inner.customer_id);
+  if (cust) view.customer_id = cust;
   const created = str(inner.created_at ?? data.created_at);
   if (created && Number.isFinite(Date.parse(created))) view.created_at = created;
   const merged = str(data.merged_into);
@@ -98,6 +91,8 @@ export function readTicket(data: Record<string, unknown>, ticketId: string): Tic
 /** An order line with the name the customer will use for it, and its kit parts' names. */
 export interface NamedOrderLine extends OrderLine {
   name: string;
+  /** The product's sku, when the line gives one (payments_exchange takes it). */
+  sku?: string;
   kit_parts?: Array<KitPart & { name: string }>;
 }
 
@@ -107,6 +102,8 @@ export interface OrderView extends OrderFacts {
   customer_id?: string;
   /** False when the order gave no shipping fee: it then counts as 0, and a return on Halden Trail's error (R5 refunds it) goes to a person. */
   shipping_known: boolean;
+  /** The line id a shipping refund goes to ("SHIP", per the payments tools' schemas). */
+  shipping_line_id: string;
 }
 
 export type ShapeResult<T> = { ok: true; value: T; guesses: string[] } | { ok: false; problems: string[]; guesses: string[] };
@@ -124,65 +121,161 @@ function bool(v: unknown): boolean | undefined {
   return undefined;
 }
 
-/** Reads payments_get_order's data into the policy's order facts. Problems instead of guesses on money. */
+/** The shipping fee's line id in the payments tools (their schemas: "SHIP is the shipping fee"). */
+export const SHIP_LINE = "SHIP";
+
+/** The first of `names` present on `o` (not null), and which name it was. */
+function pick(o: Record<string, unknown>, names: string[]): { name: string; value: unknown } | undefined {
+  for (const n of names) if (o[n] !== undefined && o[n] !== null) return { name: n, value: o[n] };
+  return undefined;
+}
+
+/** A date-like string (YYYY-MM-DD…), directly or under a nested `delivery`/`shipment` object. */
+function dateOf(v: unknown): string | undefined {
+  if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v.trim())) return v.trim();
+  if (isObj(v)) for (const n of ["delivered_on", "delivered_at", "date", "on", "at"]) if (typeof v[n] === "string") return dateOf(v[n]);
+  return undefined;
+}
+
+const LINE_LISTS = ["lines", "items", "line_items", "order_lines", "products"];
+const LINE_ID = ["line_id", "id", "line", "item_id", "sku"];
+const LINE_NAME = ["name", "title", "product_name", "product", "item_name", "item", "description"];
+const LINE_PAID = ["paid", "paid_cents", "amount_paid", "price_paid", "paid_amount", "amount", "price"];
+const LINE_REFUNDED = ["refunded", "refunded_cents", "amount_refunded", "refunded_amount"];
+const LINE_REMAINING = ["remaining", "remaining_cents", "refundable", "refundable_cents", "remaining_amount"];
+const LINE_FINAL = ["final_sale", "is_final_sale", "finalSale", "final"];
+const KIT_LISTS = ["kit_parts", "parts", "kit", "components", "kit_items", "contents"];
+const DELIVERED = ["delivered_on", "delivered_at", "delivery_date", "delivered", "delivered_date", "delivery", "shipment"];
+const SHIPPING = ["shipping_fee", "shipping_fee_cents", "shipping_cents", "shipping", "shipping_paid", "shipping_cost", "shipping_amount"];
+
+/**
+ * Reads payments_get_order's data (already unwrapped from `response`) into the policy's order facts.
+ * Run-1 fix 6: we have not seen a real reply, so the likely names are accepted and every name used
+ * that the guide does not give is noted in `guesses` (the caller logs the full masked reply). A
+ * line with id `SHIP` (or `type: "shipping"`) is the shipping fee, not an item. Only what money
+ * truly depends on is required: the delivery date, and each line's id and paid amount in whole
+ * cents. Missing gift / dispute_open / final_sale flags count as false and missing refunded as 0
+ * (noted as guesses); order-level `refunds` are added up per line when lines lack `refunded`.
+ */
 export function readOrder(data: Record<string, unknown>, orderId: string): ShapeResult<OrderView> {
   const o = isObj(data.order) ? { ...data, ...data.order } : data;
   const f = new Fields();
   const problems: string[] = [];
+  const noteName = (what: string, found: { name: string } | undefined, exact: string[]) => {
+    if (!found) f.guesses.push(`${what} not found`);
+    else if (!exact.includes(found.name)) f.guesses.push(`${what} read from "${found.name}"`);
+  };
 
-  // GUESS: the guide says "delivery date" but not the field name.
-  const deliveredRaw = str(f.get(o, "delivery date", [], ["delivered_on", "delivered_at", "delivery_date", "delivered", "delivered_date"]));
-  const delivered = deliveredRaw && /^\d{4}-\d{2}-\d{2}/.test(deliveredRaw) ? deliveredRaw : undefined;
+  // Delivery date (GUESS: the guide says "delivery date", not the field name).
+  const dField = pick(o, DELIVERED);
+  noteName("delivery date", dField, []);
+  const delivered = dateOf(dField?.value);
   if (!delivered) problems.push("no delivery date");
 
-  // GUESS: "shipping fee", name not given. A missing fee is a problem (R5 refunds it on our error).
-  const shippingRaw = f.get(o, "shipping fee", [], ["shipping_fee", "shipping_fee_cents", "shipping_cents", "shipping"]);
-  const shipping = cents(shippingRaw);
-  if (shippingRaw !== undefined && shipping === undefined) problems.push("shipping fee is not whole cents");
+  // Order-level refunds, if the order lists them (GUESS).
+  const refundList = pick(o, ["refunds", "refund_history"]);
+  const refundsByLine = new Map<string, number>();
+  if (refundList && Array.isArray(refundList.value)) {
+    for (const r of refundList.value) {
+      if (!isObj(r)) continue;
+      const lid = str(r.line_id ?? r.line);
+      const amt = cents(r.amount ?? r.amount_cents);
+      if (lid && amt !== undefined) refundsByLine.set(lid, (refundsByLine.get(lid) ?? 0) + amt);
+    }
+  }
 
-  // EXACT: gift, dispute_open.
-  const gift = bool(f.get(o, "gift", ["gift"], ["is_gift"]));
-  if (gift === undefined) problems.push("no gift flag");
-  const dispute = bool(f.get(o, "dispute_open", ["dispute_open"], ["open_dispute", "has_open_dispute"]));
-  if (dispute === undefined) problems.push("no dispute_open flag");
+  // Shipping fee: an order field, a nested object, or a SHIP line.
+  let shipping: number | undefined;
+  let shippingLine: string | undefined;
+  const sField = pick(o, SHIPPING);
+  if (sField) {
+    noteName("shipping fee", sField, []);
+    const v = isObj(sField.value) ? (sField.value.fee ?? sField.value.amount ?? sField.value.paid ?? sField.value.cents) : sField.value;
+    shipping = cents(v);
+    if (shipping === undefined) problems.push("shipping fee is not whole cents");
+  }
 
-  const rawLines = f.get(o, "lines", ["lines"], ["items", "line_items"]);
+  // EXACT: gift, dispute_open. Missing → false, noted.
+  const flag = (what: string, exact: string, likely: string[]) => {
+    const found = pick(o, [exact, ...likely]);
+    noteName(what, found, [exact]);
+    const b = bool(found?.value);
+    if (found && b === undefined) problems.push(`${what} is not true/false`);
+    return b ?? false;
+  };
+  const gift = flag("gift", "gift", ["is_gift"]);
+  const dispute = flag("dispute_open", "dispute_open", ["open_dispute", "has_open_dispute", "disputed"]);
+
+  const lField = pick(o, LINE_LISTS);
+  noteName("lines", lField, ["lines"]);
   const lines: NamedOrderLine[] = [];
-  if (!Array.isArray(rawLines) || rawLines.length === 0) problems.push("no order lines");
+  if (!lField || !Array.isArray(lField.value) || lField.value.length === 0) problems.push("no order lines");
   else {
-    rawLines.forEach((l, i) => {
+    lField.value.forEach((l, i) => {
       if (!isObj(l)) return problems.push(`line ${i} is not an object`);
-      // GUESS: the line's id and name.
-      const id = str(f.get(l, `line ${i} id`, [], ["line_id", "id", "line", "item_id", "sku"]));
-      const name = str(f.get(l, `line ${id ?? i} name`, [], ["name", "title", "product_name", "product", "item_name", "description"]));
-      // EXACT: paid, refunded, remaining, final_sale.
-      const paid = cents(f.get(l, `line ${id ?? i} paid`, ["paid"], ["paid_cents", "price_paid"]));
-      const refundedRaw = f.get(l, `line ${id ?? i} refunded`, ["refunded"], ["refunded_cents"]);
-      const remaining = cents(f.get(l, `line ${id ?? i} remaining`, ["remaining"], ["remaining_cents"]));
-      let refunded = cents(refundedRaw);
-      if (refunded === undefined && refundedRaw === undefined && remaining !== undefined && paid !== undefined) refunded = Math.max(0, paid - remaining);
+      const idF = pick(l, LINE_ID);
+      const id = str(idF?.value);
+      const tag = id ?? String(i);
+      const isShip = id?.toUpperCase() === SHIP_LINE || l.type === "shipping" || l.kind === "shipping";
+      const paidF = pick(l, LINE_PAID);
+      noteName(`line ${tag} paid`, paidF, ["paid"]);
+      const paid = cents(paidF?.value);
+      if (isShip) {
+        shippingLine = id ?? SHIP_LINE;
+        if (shipping === undefined && paid !== undefined) shipping = paid;
+        if (paid !== undefined) f.guesses.push(`shipping fee read from line ${shippingLine}`);
+        return;
+      }
+      noteName(`line ${i} id`, idF, []);
+      const nameF = pick(l, LINE_NAME);
+      noteName(`line ${tag} name`, nameF, []);
+      const name = str(nameF?.value);
+
+      const refF = pick(l, LINE_REFUNDED);
+      const remF = pick(l, LINE_REMAINING);
+      const remaining = cents(remF?.value);
+      let refunded = cents(refF?.value);
+      if (refF && !["refunded"].includes(refF.name)) f.guesses.push(`line ${tag} refunded read from "${refF.name}"`);
+      if (refF && refunded === undefined) problems.push(`line ${tag}: refunded is not whole cents`);
+      if (refunded === undefined && !refF) {
+        if (remaining !== undefined && paid !== undefined) refunded = Math.max(0, paid - remaining);
+        else if (id && refundsByLine.has(id)) {
+          refunded = refundsByLine.get(id)!;
+          f.guesses.push(`line ${tag} refunded summed from the order's refunds`);
+        } else {
+          refunded = 0;
+          f.guesses.push(`line ${tag} refunded not found: counted as 0`);
+        }
+      }
       // R6: never refund more than the world says is left on the line.
       if (refunded !== undefined && remaining !== undefined && paid !== undefined && paid - refunded > remaining) refunded = paid - remaining;
-      const final = bool(f.get(l, `line ${id ?? i} final_sale`, ["final_sale"], ["is_final_sale"]));
+
+      const finF = pick(l, LINE_FINAL);
+      let final = bool(finF?.value);
+      if (finF && !["final_sale"].includes(finF.name)) f.guesses.push(`line ${tag} final_sale read from "${finF.name}"`);
+      if (final === undefined) {
+        const tags = Array.isArray(l.tags) ? l.tags : Array.isArray(l.flags) ? l.flags : [];
+        final = tags.some((t) => typeof t === "string" && /final[\s_-]?sale/i.test(t));
+        f.guesses.push(`line ${tag} final_sale not found: ${final ? "from its tags" : "counted as false"}`);
+      }
+
       if (!id) problems.push(`line ${i} has no id`);
-      if (paid === undefined) problems.push(`line ${id ?? i}: paid missing or not whole cents`);
-      if (refunded === undefined) problems.push(`line ${id ?? i}: refunded/remaining missing or not whole cents`);
-      if (final === undefined) problems.push(`line ${id ?? i}: final_sale missing`);
-      const line: NamedOrderLine = {
-        line_id: id ?? `#${i}`,
-        name: name ?? "",
-        paid_cents: paid ?? 0,
-        final_sale: final ?? false,
-        refunded_cents: refunded ?? 0,
-      };
-      // "kit parts": GUESS the field name; each part's list_price is EXACT ("list_price").
-      const parts = ["kit_parts", "parts", "kit", "components"].map((n) => l[n]).find((v) => Array.isArray(v)) as unknown[] | undefined;
-      if (parts && parts.length > 0) {
+      if (paid === undefined) problems.push(`line ${tag}: paid missing or not whole cents`);
+      const line: NamedOrderLine = { line_id: id ?? `#${i}`, name: name ?? "", paid_cents: paid ?? 0, final_sale: final, refunded_cents: refunded ?? 0 };
+      const sku = str(l.sku);
+      if (sku) line.sku = sku;
+
+      // Kit parts (GUESS the list's name); each part's list_price is EXACT ("list_price").
+      let partsRaw = pick(l, KIT_LISTS)?.value;
+      if (isObj(partsRaw)) partsRaw = partsRaw.parts ?? partsRaw.items ?? partsRaw.components;
+      if (Array.isArray(partsRaw) && partsRaw.length > 0) {
         line.kit_parts = [];
-        parts.forEach((p, j) => {
+        partsRaw.forEach((p, j) => {
           if (!isObj(p)) return problems.push(`line ${line.line_id} part ${j} is not an object`);
-          const pid = str(f.get(p, `line ${line.line_id} part ${j} id`, [], ["part_id", "id", "sku", "name"]));
-          const price = cents(f.get(p, `line ${line.line_id} part ${j} list_price`, ["list_price"], ["list_price_cents"]));
+          const pid = str(pick(p, ["part_id", "id", "sku", "name"])?.value);
+          const priceF = pick(p, ["list_price", "list_price_cents", "price", "price_cents"]);
+          const price = cents(priceF?.value);
+          if (priceF && priceF.name !== "list_price") f.guesses.push(`line ${line.line_id} part ${j} price read from "${priceF.name}"`);
           if (!pid || price === undefined) return problems.push(`line ${line.line_id} part ${j} has no id or list_price in cents`);
           line.kit_parts!.push({ part_id: pid, list_price_cents: price, name: str(p.name ?? p.title) ?? pid });
         });
@@ -190,6 +283,7 @@ export function readOrder(data: Record<string, unknown>, orderId: string): Shape
       lines.push(line);
     });
   }
+  if (!problems.includes("no order lines") && lines.length === 0) problems.push("no order lines besides shipping");
   if (problems.length) return { ok: false, problems, guesses: f.guesses };
 
   const customer = isObj(o.customer) ? o.customer : {};
@@ -198,11 +292,12 @@ export function readOrder(data: Record<string, unknown>, orderId: string): Shape
     delivered_on: delivered!,
     shipping_fee_cents: shipping ?? 0,
     shipping_known: shipping !== undefined,
-    gift: gift!,
-    dispute_open: dispute!,
+    shipping_line_id: shippingLine ?? SHIP_LINE,
+    gift,
+    dispute_open: dispute,
     lines,
   };
-  // GUESS: "customer email" and the customer id (for helpdesk_customer_returns).
+  // The customer's email and id (GUESS; the id is what helpdesk_customer_returns and payments_credit take).
   const email = str(o.customer_email ?? o.email ?? customer.email);
   if (email) view.customer_email = email;
   else f.guesses.push("customer email not found (customer_email|email|customer.email)");
@@ -252,6 +347,7 @@ const ARG_ALIASES: Record<string, string[]> = {
   amount: ["amount", "amount_cents", "cents"],
   customer: ["customer", "customer_id"],
   email: ["email", "customer_email", "customer"],
+  query: ["query", "q", "search", "email"],
   days: ["days"],
   text: ["text", "body", "message", "note"],
   status: ["status"],
