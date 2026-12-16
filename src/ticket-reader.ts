@@ -10,7 +10,7 @@
  * - Anything short of a clear, valid reading is `with_person` (DEFAULT): the model said it is
  *   unclear, the output was invalid, or the call failed, was rate-limited or ran out of time. The
  *   reason is logged.
- * - Order: NVIDIA Nemotron (lightning, then bolt) inside a short budget (DEFAULT 10 s), then the
+ * - Order: NVIDIA Nemotron (lightning, then bolt) inside its own budget (DEFAULT 25 s), then the
  *   keyword rules (src/keyword-reader.ts) when they are sure, then Gemini, then a person. The
  *   result and the log say which reader answered (nvidia, rules, gemini). See
  *   docs/notes/reader-routing.md for why.
@@ -291,9 +291,9 @@ export interface ReaderOptions {
   budgetMs?: number;
   /** The most time one model call may take. DEFAULT 30 s. */
   attemptTimeoutMs?: number;
-  /** NVIDIA's whole share of the budget, so a slow NVIDIA falls back to the rules quickly. DEFAULT 10 s. */
+  /** NVIDIA's whole share of the budget, so a slow NVIDIA falls back to the rules. DEFAULT 25 s (ticket 17: longer waits under load; still inside the deadline reserve). */
   nvidiaBudgetMs?: number;
-  /** The most time one NVIDIA call may take. DEFAULT 5 s (both NVIDIA models fit in its budget). */
+  /** The most time one NVIDIA call may take. DEFAULT 12 s (both NVIDIA models fit in its budget). */
   nvidiaAttemptTimeoutMs?: number;
   /**
    * Waits before going back to a model already tried (at least its Retry-After); its length + 1
@@ -337,8 +337,8 @@ export function createTicketReader(opts: ReaderOptions) {
     logger,
     budgetMs = 90_000,
     attemptTimeoutMs = 30_000,
-    nvidiaBudgetMs = 10_000,
-    nvidiaAttemptTimeoutMs = 5_000,
+    nvidiaBudgetMs = 25_000,
+    nvidiaAttemptTimeoutMs = 12_000,
     backoffMs = [2_000, 5_000, 10_000],
     switchMs = 500,
     rules = true,

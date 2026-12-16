@@ -90,11 +90,11 @@ describe("approval.decided", () => {
     const s = await e2();
     await s.handle(approved("wh-1"));
     const p = s.memory.get<PendingApproval>("pending_approval", runKey(RUN, "AP-1"))!;
-    // As if the approval were stored again under another id (e.g. a lost write): our refund record stops it.
+    // As if the approval were stored again under another id (e.g. a lost write): our per-line record stops it.
     s.memory.put("pending_approval", runKey(RUN, "AP-X"), { ...p, approval_id: "AP-X", state: "pending" });
     await s.handle(approved("wh-3", "AP-X"));
     // And without our refund record, the order shows nothing left on the line.
-    s.memory.put("refund_key", runKey(RUN, `${RUN}:T-2:L1:refund`), null);
+    s.memory.put("money_done", runKey(RUN, "money:HT-10388:L1:refund"), null);
     s.memory.put("pending_approval", runKey(RUN, "AP-Y"), { ...p, approval_id: "AP-Y", state: "pending" });
     await s.handle(approved("wh-4", "AP-Y"));
     expect(s.h.refunds).toHaveLength(1);

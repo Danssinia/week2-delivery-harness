@@ -37,6 +37,8 @@ export class FakeWorld {
   fail503: Record<string, number> = {};
   /** The next N calls to these tools throw a network error. */
   failNetwork: Record<string, number> = {};
+  /** Until `untilMs` (wall clock), every tool whose name starts with one of `prefixes` answers 503. */
+  outage: { prefixes: string[]; untilMs: number } | undefined;
   /** Tools that answer this error code every time. */
   errors: Record<string, string> = {};
   /** Answer each call after this many ms. */
@@ -67,6 +69,11 @@ export class FakeWorld {
     };
   };
 
+  /** The payments service "forgets" every idempotency key it has seen. */
+  forgetKeys() {
+    this.halden.byKey.clear();
+  }
+
   callsTo(tool: string) {
     return this.calls.filter((c) => c.tool === tool);
   }
@@ -82,6 +89,9 @@ export class FakeWorld {
     if ((this.fail503[tool] ?? 0) > 0) {
       this.fail503[tool]!--;
       return err("service_unavailable", "help desk returned 503", { status: 503 });
+    }
+    if (this.outage && Date.now() < this.outage.untilMs && this.outage.prefixes.some((p) => tool.startsWith(p))) {
+      return err("service_unavailable", "help desk returned 503 (outage)", { status: 503 });
     }
     if (this.errors[tool]) return err(this.errors[tool]!, "refused");
     if (role === "unknown") return err("unauthorized", "bad token");

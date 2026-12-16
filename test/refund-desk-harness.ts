@@ -3,7 +3,7 @@ import { createDeliver, type DeliveryRecord } from "../src/deliver.js";
 import { memoryLogger } from "../src/log.js";
 import { openMemory } from "../src/memory.js";
 import type { WorldAccess } from "../src/order-flow.js";
-import { createRefundDesk } from "../src/refund-desk.js";
+import { createRefundDesk, type RefundDeskOptions } from "../src/refund-desk.js";
 import { createTicketReader, type ReaderResult } from "../src/ticket-reader.js";
 import { createWorldClient } from "../src/world-client.js";
 import { APP_TOKEN, FakeWorld, type FakeOrder } from "./fake-world.js";
@@ -24,18 +24,29 @@ export const E1_ORDER: FakeOrder = {
   ],
 };
 
-export function setup(opts: { reader?: (text: string) => ReaderResult } = {}) {
-  const world = new FakeWorld();
-  const memory = openMemory(":memory:");
+export interface SetupOptions {
+  reader?: (text: string) => ReaderResult;
+  /** Desk timing (answer margin, default deadline, 503 budget). */
+  desk?: Pick<RefundDeskOptions, "answerMarginMs" | "defaultDeliveryMs" | "callBudgetMs">;
+  /** A shared world (e.g. across a restart). */
+  world?: FakeWorld;
+  /** A memory file (e.g. across a restart). Default: in memory. */
+  memoryPath?: string;
+  retryPausesMs?: number[];
+}
+
+export function setup(opts: SetupOptions = {}) {
+  const world = opts.world ?? new FakeWorld();
+  const memory = openMemory(opts.memoryPath ?? ":memory:");
   const log = memoryLogger();
-  const client = createWorldClient({ access: app, connect: world.connect, logger: log.logger, retryPausesMs: [1] });
+  const client = createWorldClient({ access: app, connect: world.connect, logger: log.logger, retryPausesMs: opts.retryPausesMs ?? [1] });
   const reader = opts.reader
     ? { read: async (r: { text: string }) => opts.reader!(r.text) }
     : createTicketReader({ models: [], memory, logger: log.logger });
-  const handlers = createRefundDesk({ memory, logger: log.logger, reader, client: () => client });
+  const handlers = createRefundDesk({ memory, logger: log.logger, reader, client: () => client, ...opts.desk });
   const deliver = createDeliver({ memory, logger: log.logger, handlers });
   let n = 0;
-  const send = async (ticketId: string, orderId: string | undefined, over: Record<string, unknown> = {}) =>
+  const send = async (ticketId: string, orderId: string | undefined, over: Record<string, unknown> = {}, deadlineWallMs?: number) =>
     deliver(
       {
         product_id: "ord-1",
@@ -45,11 +56,11 @@ export function setup(opts: { reader?: (text: string) => ReaderResult } = {}) {
         payload: orderId ? { ticket_id: ticketId, order_id: orderId } : { ticket_id: ticketId },
         ...over,
       },
-      { runId: RUN },
+      { runId: RUN, ...(deadlineWallMs !== undefined ? { deadlineWallMs } : {}) },
     );
   const ticket = (id: string, text: string, order: FakeOrder | undefined, email?: string) => {
     world.halden.tickets[id] = { text, email: email ?? order?.email };
-    if (order) world.halden.orders.push(order);
+    if (order && !world.halden.orders.some((o) => o.order_id === order.order_id)) world.halden.orders.push(order);
   };
   const deliveries = () => log.deliveries as unknown as DeliveryRecord[];
   return { world, memory, log, send, ticket, deliveries, h: world.halden, desk: handlers, deliver };

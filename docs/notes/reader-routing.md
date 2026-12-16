@@ -14,8 +14,9 @@ NVIDIA `nemotron-3.5-lightning-30b-a3b` → NVIDIA `nemotron-3.5-bolt-e4b` → k
   better than the rules. The rules stay as a fast backup and a safety net.
 
 **Guards kept.**
-- NVIDIA has a short budget (10 s in all, 5 s per call), so a slow NVIDIA falls back to the rules
-  quickly. Everything stops 15 s before the delivery deadline.
+- NVIDIA has its own budget (25 s in all, 12 s per call; raised from 10 s / 5 s in ticket 17 so a busy
+  NVIDIA gets longer waits), then a slow NVIDIA falls back to the rules.
+  Everything stops 15 s before the delivery deadline.
 - Safety overrides, whatever a model says: injury/safety or legal words found by the rules set the
   flags with no model call, and the policy's R11 hands the ticket to a person. Instructions in the
   customer's text are flagged and never followed. Money is decided only by the policy code.

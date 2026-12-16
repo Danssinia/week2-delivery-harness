@@ -67,7 +67,7 @@ async function main() {
     if (stopping) process.exit(1); // second Ctrl+C: leave now
     stopping = true;
     logger.event("shutting_down");
-    await Promise.race([loop.stop().then(() => webhook.idle()), new Promise((r) => setTimeout(r, 30_000))]);
+    await Promise.race([loop.stop().then(() => Promise.all([webhook.idle(), handlers.idle()])), new Promise((r) => setTimeout(r, 30_000))]);
     await relay.close();
     memory.close();
     process.exit(0);

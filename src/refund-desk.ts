@@ -21,6 +21,15 @@
  *   a re-sent ticket moves no money twice.
  * - The decision is stored per ticket (and per ticket and line), with amounts, rules and version.
  *   The same ticket with the same text reuses it and repeats the same calls with the same keys.
+ *   Ticket 17: the same text about the same order under a new ticket id reuses it too (never
+ *   decided again: the R6 trap), and an approval already asked for is not asked again.
+ * - Never act twice (ticket 17): each money or goods action is recorded per run + order + line +
+ *   action; before a refund the order is re-read and, if its `refunded` already holds this amount
+ *   on top of what was refunded at the decision, the refund counts as done and no call is made.
+ * - Deadline (ticket 17): the answer goes out 15 s before the delivery deadline (120 s if the item
+ *   gives none). World calls retry 503s with backoff; if the work is not done by then, the answer
+ *   is `deferred` and the same work finishes in the background, once. Two deliveries for the same
+ *   ticket at once share one piece of work.
  * - Anything the desk cannot settle safely (an order shape it does not understand, a tool it
  *   lacks, a failed call) ends with an internal note and `with_person`. No money moves on a guess.
  * - Replies (Ivy): plain and short, name the rule, sign "Halden Trail Support".
@@ -63,12 +72,30 @@ export const APPROVAL_CHANNEL = "refund-approvals";
 /** R11's window, counted back from virtual_now (D6). */
 const RETURNS_DAYS = 90;
 
+/** Halden's deliver deadline, used when the item gives none (user, ticket 17: 120 s). */
+export const DEFAULT_DELIVERY_MS = 120_000;
+/** The answer goes out this long before the delivery deadline at the latest (ticket 17: 15 s). */
+export const ANSWER_MARGIN_MS = 15_000;
+/**
+ * How long one world call keeps retrying 503s. Long on purpose: in an outage the delivery is
+ * answered `deferred` at the margin, and the same call goes on retrying in the background.
+ */
+export const OUTAGE_BUDGET_MS = 10 * 60_000;
+/** One world attempt never waits longer than this. */
+const ATTEMPT_MS = 30_000;
+
 export interface RefundDeskOptions {
   memory: Memory;
   logger: Logger;
   reader: { read(req: ReadRequest): Promise<ReaderResult> };
   /** The app-token world client for a run and product, if the order gave one. */
   client(runId: string | undefined, productId: string): WorldClient | undefined;
+  /** DEFAULT 15 s. */
+  answerMarginMs?: number;
+  /** DEFAULT 120 s. */
+  defaultDeliveryMs?: number;
+  /** DEFAULT 10 min. */
+  callBudgetMs?: number;
 }
 
 /** A refund or credit waiting for a person's approval in #refund-approvals (R10). Kept per run. */
@@ -90,6 +117,8 @@ export interface PendingApproval {
   pay_reason: string;
   reply_text: string;
   approval_key: string;
+  /** Each line's `refunded` on the order when the decision was made (the already-refunded check). */
+  refunded_before?: Record<string, number>;
   /** "failed": approved, but paying out failed; the ticket was handed to a person. */
   state: "pending" | "approved" | "rejected" | "failed";
   requested_at: string;
@@ -115,6 +144,8 @@ export interface WebhookOutcome {
 export interface RefundDesk extends DeliveryHandlers {
   /** approval.decided and refund.settled. Event ids are checked here; webhook ids by the caller. */
   webhook(ev: WebhookEvent): Promise<WebhookOutcome>;
+  /** Resolves when no ticket work is still running in the background (tests, shutdown). */
+  idle(): Promise<void>;
 }
 
 /** What is stored per ticket (and per line): the decision and what was done. */
@@ -130,6 +161,10 @@ export interface TicketDecisionRecord {
   /** Why it went to a person, when it did before the policy. */
   person_reason?: string;
   items: ReturnedItem[];
+  /** Set when this ticket reuses another ticket's decision (same order, same text). */
+  same_as_ticket?: string;
+  /** Each line's `refunded` on the order when the decision was made (the already-refunded check). */
+  refunded_before?: Record<string, number>;
   outcome?: string;
   status?: "solved" | "waiting_on_customer" | "with_person";
   decided_at: string;
@@ -235,7 +270,10 @@ const str = (v: unknown): string | undefined => (typeof v === "string" && v !== 
 
 interface OpsOptions {
   client: WorldClient;
+  memory: Memory;
   logger: Logger;
+  /** How long one call keeps retrying 503s (OUTAGE_BUDGET_MS). */
+  budgetMs: number;
   runId: string | undefined;
   ticketId: string;
   /** Fields for every log event. */
@@ -250,7 +288,7 @@ interface OpsOptions {
  * action)`; `done` lists what changed, for the summary.
  */
 function ticketOps(o: OpsOptions) {
-  const { client, logger, runId, ticketId, ctx } = o;
+  const { client, memory, logger, runId, ticketId, ctx } = o;
   const done: string[] = [];
 
   async function call(tool: string, args: Record<string, unknown>, key?: string, optional: string[] = []): Promise<Record<string, unknown>> {
@@ -266,7 +304,7 @@ function ticketOps(o: OpsOptions) {
       logger.event("world_args_fitted", { ...ctx, tool, renamed: fitted.renamed, dropped: fitted.dropped, schema: schema?.inputSchema ?? null });
     }
     const sent = fitted.args;
-    const opts: CallOptions = key ? { idempotencyKey: key } : {};
+    const opts: CallOptions = { budgetMs: o.budgetMs, attemptTimeoutMs: ATTEMPT_MS, ...(key ? { idempotencyKey: key } : {}) };
     const logged = key ? { ...sent, idempotency_key: key } : sent;
     try {
       const r = await client.call(tool, sent, opts);
@@ -317,13 +355,63 @@ function ticketOps(o: OpsOptions) {
     return read.value;
   }
 
-  /** One refund per line, then the shipping fee (D17); returns what the world answered for each. */
-  async function payRefund(why: string, lines: LineAmount[], shippingCents: number, orderId: string) {
+  /**
+   * Never act twice (ticket 17), whatever the ticket id: a money or goods action is recorded per
+   * run + order + line + action once the world accepts it, and a second one is skipped as done.
+   * This catches a re-send under a new ticket id, whose idempotency keys differ.
+   */
+  const actionKey = (orderId: string, l: { line_id: string; part_id?: string }, action: string) => runKey(runId, `money:${orderId}:${lineName(l)}:${action}`);
+  const doneBefore = (orderId: string, l: { line_id: string; part_id?: string }, action: string) =>
+    memory.get<{ ticket_id: string; amount_cents?: number }>("money_done", actionKey(orderId, l, action)) ?? undefined;
+  const markDone = (orderId: string, l: { line_id: string; part_id?: string }, action: string, amount?: number) =>
+    memory.put("money_done", actionKey(orderId, l, action), { ticket_id: ticketId, amount_cents: amount ?? null, at: new Date().toISOString() });
+  const skip = (what: string, why: string, extra: Record<string, unknown> = {}) => {
+    logger.event("money_call_skipped", { ...ctx, what, why, ...extra });
+    done.push(`${what} already done (${why})`);
+  };
+
+  /**
+   * One refund per line, then the shipping fee (D17); returns what the world answered for each.
+   * Before each line (spec, Exactly once): our record of that refund, then the order's `refunded`
+   * read now: if it already holds this amount on top of what was refunded when the decision was
+   * made (`refundedBefore`; without it, if less than the amount is left), the refund counts as
+   * done and no call is made. The world's idempotency key is the last guard.
+   */
+  async function payRefund(why: string, lines: LineAmount[], shippingCents: number, order: OrderView, refundedBefore?: Record<string, number>) {
+    const orderId = order.order_id;
     const results: Array<{ key: string; line: string; amount: number; reply: Record<string, unknown> }> = [];
+    // What the order shows refunded since the decision, per line, used up line by line (kit parts
+    // share one order line).
+    const sinceDecision = new Map<string, number>();
+    for (const line of order.lines) {
+      const before = refundedBefore?.[line.line_id];
+      if (before !== undefined) sinceDecision.set(line.line_id, Math.max(0, line.refunded_cents - before));
+    }
     for (const l of lines) {
       if (l.amount_cents <= 0) continue;
+      const what = `refund ${l.amount_cents} on ${lineName(l)}`;
+      if (doneBefore(orderId, l, "refund")) {
+        skip(what, "our record");
+        continue;
+      }
+      const line = order.lines.find((x) => x.line_id === l.line_id);
+      const before = refundedBefore?.[l.line_id];
+      let already: boolean;
+      if (!line) throw new ToPerson(`line ${lineName(l)} is not on order ${orderId}`);
+      if (before !== undefined) {
+        const since = sinceDecision.get(l.line_id) ?? 0;
+        already = since >= l.amount_cents;
+        if (already) sinceDecision.set(l.line_id, since - l.amount_cents);
+      } else already = line.paid_cents - line.refunded_cents < l.amount_cents;
+      if (already) {
+        logger.event("refund_already_on_order", { ...ctx, line: lineName(l), amount: l.amount_cents, refunded_now: line?.refunded_cents ?? null, refunded_before: before ?? null, note: "not refunded again" });
+        markDone(orderId, l, "refund", l.amount_cents);
+        skip(what, `the order already shows ${line.refunded_cents} refunded`);
+        continue;
+      }
       const key = lineKey(l, "refund");
       const r = await call("payments_refund", { order_id: orderId, line_id: l.line_id, amount: l.amount_cents, reason: why, part_id: l.part_id }, key, ["part_id", "reason"]);
+      markDone(orderId, l, "refund", l.amount_cents);
       done.push(`refunded ${l.amount_cents} on ${lineName(l)}`);
       results.push({ key, line: lineName(l), amount: l.amount_cents, reply: r });
     }
@@ -331,10 +419,15 @@ function ticketOps(o: OpsOptions) {
       // D17: the original shipping fee, refunded once per return as its own amount.
       // DEFAULT (the guide does not say how shipping is refunded): its own payments_refund with
       // line_id "shipping". A refusal ends with a note and with_person.
-      const key = lineKey({ line_id: "shipping" }, "refund");
-      const r = await call("payments_refund", { order_id: orderId, line_id: "shipping", amount: shippingCents, reason: `${why} Original shipping fee (R5).` }, key, ["reason"]);
-      done.push(`refunded shipping ${shippingCents}`);
-      results.push({ key, line: "shipping", amount: shippingCents, reply: r });
+      const ship = { line_id: "shipping" };
+      if (doneBefore(orderId, ship, "refund")) skip(`refund shipping ${shippingCents}`, "our record");
+      else {
+        const key = lineKey(ship, "refund");
+        const r = await call("payments_refund", { order_id: orderId, line_id: "shipping", amount: shippingCents, reason: `${why} Original shipping fee (R5).` }, key, ["reason"]);
+        markDone(orderId, ship, "refund", shippingCents);
+        done.push(`refunded shipping ${shippingCents}`);
+        results.push({ key, line: "shipping", amount: shippingCents, reply: r });
+      }
     }
     return results;
   }
@@ -342,12 +435,17 @@ function ticketOps(o: OpsOptions) {
   async function payCredit(why: string, lines: LineAmount[], orderId: string) {
     for (const l of lines) {
       if (l.amount_cents <= 0) continue;
+      if (doneBefore(orderId, l, "credit")) {
+        skip(`credit ${l.amount_cents} on ${lineName(l)}`, "our record");
+        continue;
+      }
       await call("payments_credit", { order_id: orderId, line_id: l.line_id, amount: l.amount_cents, reason: why, part_id: l.part_id }, lineKey(l, "credit"), ["part_id", "line_id", "reason"]);
+      markDone(orderId, l, "credit", l.amount_cents);
       done.push(`credited ${l.amount_cents} on ${lineName(l)}`);
     }
   }
 
-  return { call, shapeGuessed, reason, ticketKey, lineKey, reply, setStatus, note, getOrder, payRefund, payCredit, done };
+  return { call, shapeGuessed, reason, ticketKey, lineKey, reply, setStatus, note, getOrder, payRefund, payCredit, doneBefore, markDone, skip, done };
 }
 
 const moneyText = (m: Pick<Money, "total_cents" | "lines" | "shipping_refund_cents">) =>
@@ -389,10 +487,70 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
     }
   }
 
+  const marginMs = opts.answerMarginMs ?? ANSWER_MARGIN_MS;
+  const defaultDeliveryMs = opts.defaultDeliveryMs ?? DEFAULT_DELIVERY_MS;
+  const callBudgetMs = opts.callBudgetMs ?? OUTAGE_BUDGET_MS;
+  /** Ticket work running now, per run + ticket: a second delivery for the same ticket joins it. */
+  const inFlight = new Map<string, Promise<HandlerResult>>();
+  /** Work that outlived its delivery's answer (answered `deferred`), until it ends. */
+  const background = new Set<Promise<unknown>>();
+
+  /**
+   * ticket.created (ticket 17): the work runs once per ticket at a time, and the answer goes out by
+   * the deadline less the margin. If the work is not done by then (a help desk 503 outage, a slow
+   * model), the answer is `deferred` and the same work (same keys) finishes in the background,
+   * once; its end is logged as `delivery_finished_in_background`.
+   */
   async function ticketCreated(d: Delivery, t: DeliveryTools): Promise<HandlerResult> {
     const ticketId = typeof d.payload.ticket_id === "string" ? d.payload.ticket_id : "";
-    const payloadOrder = typeof d.payload.order_id === "string" && d.payload.order_id !== "" ? d.payload.order_id : undefined;
     if (!ticketId) return { status: "rejected", summary: "ticket.created without a ticket_id; no action taken." };
+    const flightKey = runKey(d.run_id, ticketId);
+    const started = Date.now();
+    let late = false;
+    const lateCalls: WorldCallRecord[] = [];
+    const tools: DeliveryTools = {
+      recordWorldCall: (c) => (late ? lateCalls.push({ at: new Date().toISOString(), ...c }) : t.recordWorldCall(c)),
+    };
+
+    let work = inFlight.get(flightKey);
+    const joined = work !== undefined;
+    if (work) {
+      logger.event("ticket_already_running", { run: d.run_id ?? null, ticketId, request_id: d.request_id, note: "joined the running work; nothing done twice" });
+    } else {
+      work = processTicket(d, tools);
+      inFlight.set(flightKey, work);
+      const w = work;
+      void w.finally(() => inFlight.get(flightKey) === w && inFlight.delete(flightKey)).catch(() => {});
+    }
+
+    const answerBy = (d.deadlineWallMs ?? started + defaultDeliveryMs) - marginMs;
+    let timer: NodeJS.Timeout | undefined;
+    const LATE = Symbol("late");
+    const raced = await Promise.race([work, new Promise<typeof LATE>((r) => (timer = setTimeout(() => r(LATE), Math.max(0, answerBy - Date.now()))))]);
+    clearTimeout(timer);
+    if (raced !== LATE) {
+      return joined ? { ...raced, summary: `Same ticket as a delivery already being served; its result: ${raced.summary}` } : raced;
+    }
+
+    late = true;
+    logger.event("delivery_deferred_in_time", { run: d.run_id ?? null, ticketId, request_id: d.request_id, waited_ms: Date.now() - started, margin_ms: marginMs, note: "answered deferred; the work goes on in the background with the same keys" });
+    if (!joined) {
+      const bg = work.then(
+        (r) => logger.event("delivery_finished_in_background", { run: d.run_id ?? null, ticketId, request_id: d.request_id, status: r.status, summary: r.summary, world_calls: lateCalls, ms: Date.now() - started }),
+        (err) => logger.event("delivery_background_failed", { run: d.run_id ?? null, ticketId, request_id: d.request_id, error: String(err).slice(0, 500), world_calls: lateCalls }),
+      );
+      background.add(bg);
+      void bg.finally(() => background.delete(bg));
+    }
+    return {
+      status: "deferred",
+      summary: `Ticket ${ticketId}: not finished ${Math.round(marginMs / 1000)} s before the deadline (the help desk or a model is slow or unavailable). The work goes on in the background with the same idempotency keys and finishes once; nothing is done twice.`,
+    };
+  }
+
+  async function processTicket(d: Delivery, t: DeliveryTools): Promise<HandlerResult> {
+    const ticketId = d.payload.ticket_id as string;
+    const payloadOrder = typeof d.payload.order_id === "string" && d.payload.order_id !== "" ? d.payload.order_id : undefined;
 
     const missing = missingTools(worldTools(memory, runKey(d.run_id, d.product_id)), HALDEN_TICKET_TOOLS);
     if (missing.length) {
@@ -406,7 +564,7 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
     }
 
     const ctx = { run: d.run_id, ticketId, request_id: d.request_id };
-    const ops = ticketOps({ client, logger, runId: d.run_id, ticketId, ctx, record: (c) => t.recordWorldCall(c) });
+    const ops = ticketOps({ client, memory, logger, budgetMs: callBudgetMs, runId: d.run_id, ticketId, ctx, record: (c) => t.recordWorldCall(c) });
     const { call, shapeGuessed, reason, lineKey, reply, setStatus, note, getOrder, payRefund, payCredit, done } = ops;
 
     let record: TicketDecisionRecord | undefined;
@@ -442,8 +600,20 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
       shapeGuessed("helpdesk_get_ticket", ticket.guesses, ticketData);
       if (ticket.text.trim() === "") return await toPerson("the ticket has no customer text");
 
-      const decisionKey = runKey(d.run_id, `${ticketId}:${createHash("sha256").update(normalizeText(ticket.text)).digest("hex").slice(0, 16)}`);
-      const stored = memory.get<TicketDecisionRecord>("ticket_decision", decisionKey);
+      const textHash = createHash("sha256").update(normalizeText(ticket.text)).digest("hex").slice(0, 16);
+      const decisionKey = runKey(d.run_id, `${ticketId}:${textHash}`);
+      const byOrderKey = (orderId: string) => runKey(d.run_id, `${orderId.replace(/[^a-z0-9]/gi, "").toLowerCase()}:${textHash}`);
+      let stored = memory.get<TicketDecisionRecord>("ticket_decision", decisionKey);
+      if (!stored?.decision && payloadOrder) {
+        // Re-sent under new ids (ticket 17): the same message about the same order gets the stored
+        // decision, even under another ticket id. Never decided again (the R6 trap).
+        const other = memory.get<string>("ticket_decision_by_order", byOrderKey(payloadOrder));
+        const found = other ? memory.get<TicketDecisionRecord>("ticket_decision", other) : undefined;
+        if (found?.decision) {
+          logger.event("refund_desk_same_order_and_text", { ...ctx, first_ticket: found.ticket_id, order_id: found.order_id });
+          stored = { ...found, ticket_id: ticketId, same_as_ticket: found.same_as_ticket ?? found.ticket_id };
+        }
+      }
 
       let order: OrderView | null = null;
       let decision: Decision;
@@ -452,7 +622,7 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
 
       if (stored?.decision) {
         // Same ticket, same text: the same decision, the same calls with the same keys.
-        logger.event("refund_desk_decision_reused", { ...ctx, decided_by: stored.request_id });
+        logger.event("refund_desk_decision_reused", { ...ctx, decided_by: stored.request_id, first_ticket: stored.same_as_ticket ?? ticketId, policy_version: stored.policy_version });
         decision = stored.decision;
         record = { ...stored };
         if (stored.order_id) order = await getOrder(stored.order_id);
@@ -511,9 +681,11 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
           policy_version: version,
           decision,
           items,
+          ...(order ? { refunded_before: Object.fromEntries(order.lines.map((l) => [l.line_id, l.refunded_cents])) } : {}),
           decided_at: new Date().toISOString(),
         };
         store(record, decisionKey);
+        for (const id of new Set([order?.order_id, payloadOrder].filter((x): x is string => Boolean(x)))) memory.put("ticket_decision_by_order", byOrderKey(id), decisionKey);
         logger.event("refund_desk_decision", { ...ctx, order_id: record.order_id, kind: decision.kind, total_cents: decision.total_cents, lines: decision.lines, rules: decision.rules, defaults: decision.defaults, policy_version: version, notes, instructions_ignored: instructions });
       }
 
@@ -584,10 +756,18 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
      * A ticket already decided by a person is not asked about again.
      */
     async function requestApproval(dec: Decision, m: Money, order: OrderView, kind: "refund" | "credit", rules: RuleId[], customerText: string): Promise<ActOutcome> {
-      const byTicket = memory.get<string>("pending_approval_by_ticket", runKey(d.run_id, ticketId));
+      // This ticket's approval, or (re-sent under a new ticket id) the first ticket's.
+      const byTicket =
+        memory.get<string>("pending_approval_by_ticket", runKey(d.run_id, ticketId)) ??
+        (record?.same_as_ticket ? memory.get<string>("pending_approval_by_ticket", runKey(d.run_id, record.same_as_ticket)) : undefined);
       const existing = byTicket ? memory.get<PendingApproval>("pending_approval", byTicket) : undefined;
       if (existing && existing.state !== "pending") {
         return { summary: `${kind} of ${moneyText(m)} was already ${existing.state} (approval ${existing.approval_id ?? existing.subject}); nothing new done`, worldStatus: existing.state === "approved" ? "solved" : "with_person" };
+      }
+      if (existing) {
+        // Already asked (ticket 17): not asked again, even if the world forgot the key.
+        logger.event("approval_already_requested", { ...ctx, approval_id: existing.approval_id, first_ticket: existing.ticket_id });
+        return { summary: `${kind} of ${moneyText(m)} already waits for approval ${existing.approval_id ?? existing.subject} in ${APPROVAL_CHANNEL} (R10); not asked again; no money moved yet`, worldStatus: undefined, deferred: true };
       }
       const subject = `Ticket ${ticketId}: ${kind} of ${dollars(m.total_cents)} on order ${order.order_id}`;
       const why = `${reason({ ...dec, kind }, rules)} ${dec.reason}`;
@@ -616,6 +796,7 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
         pay_reason: reason({ ...dec, kind }, rules),
         reply_text: replyText(customerText, dec, rules),
         approval_key: key,
+        ...(record?.refunded_before ? { refunded_before: record.refunded_before } : {}),
         state: "pending",
         requested_at: new Date().toISOString(),
       };
@@ -638,10 +819,17 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
       const items = fallback.lines;
       let outOfStock = false;
       for (const l of items) {
+        if (ops.doneBefore(order.order_id, l, "replacement")) {
+          ops.skip(`replacement for ${lineName(l)}`, "our record");
+          continue;
+        }
         try {
           const r = await call("payments_replacement", { order_id: order.order_id, line_id: l.line_id, reason: reason(dec), part_id: l.part_id }, lineKey(l, "replacement"), ["part_id", "reason"]);
           if (r.out_of_stock === true || r.status === "out_of_stock") outOfStock = true;
-          else done.push(`replacement for ${l.line_id}`);
+          else {
+            ops.markDone(order.order_id, l, "replacement");
+            done.push(`replacement for ${l.line_id}`);
+          }
         } catch (err) {
           if (err instanceof WorldError && /out_of_stock/.test(err.code)) outOfStock = true;
           else throw err;
@@ -652,13 +840,18 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
       if (outOfStock) {
         logger.event("refund_desk_out_of_stock", { ...ctx, order_id: order.order_id, fallback_cents: fallback.total_cents });
         if (fallback.approval_needed) return await requestApproval(dec, fallback, order, "refund", fallback.rules, outOfStockText);
-        recordRefunds(await payRefund(reason({ ...dec, kind: "refund" }, fallback.rules), fallback.lines, fallback.shipping_refund_cents, order.order_id), d.run_id, ticketId, order.order_id, null);
+        recordRefunds(await payRefund(reason({ ...dec, kind: "refund" }, fallback.rules), fallback.lines, fallback.shipping_refund_cents, order, record?.refunded_before), d.run_id, ticketId, order.order_id, null);
         await reply("replacement-refund", replyText(outOfStockText, dec, fallback.rules));
         await setStatus("solved");
         return { summary: `replacement out of stock: refunded ${dollars(fallback.total_cents)} in full (${fallback.rules.join(", ")}); replied; solved`, worldStatus: "solved" };
       }
       for (const l of items) {
+        if (ops.doneBefore(order.order_id, l, "label")) {
+          ops.skip(`free label for ${lineName(l)}`, "our record");
+          continue;
+        }
         await call("payments_label", { order_id: order.order_id, line_id: l.line_id, free: true, reason: reason(dec) }, lineKey(l, "label"), ["line_id", "free", "reason"]);
+        ops.markDone(order.order_id, l, "label");
         done.push(`free label for ${l.line_id}`);
       }
       await reply("replacement", replyText(`We're sorry about ${names(order, items)}. We are sending a replacement, and a free return label for the faulty one.`, dec));
@@ -671,7 +864,7 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
         case "refund": {
           const text = `We have refunded ${dollars(dec.total_cents)} for ${names(order, dec.lines)} to your original payment method.`;
           if (dec.approval_needed) return await requestApproval(dec, dec, order!, "refund", dec.rules, text);
-          recordRefunds(await payRefund(reason(dec), dec.lines, dec.shipping_refund_cents, order!.order_id), d.run_id, ticketId, order!.order_id, null);
+          recordRefunds(await payRefund(reason(dec), dec.lines, dec.shipping_refund_cents, order!, record?.refunded_before), d.run_id, ticketId, order!.order_id, null);
           await reply("refund", replyText(text, dec));
           await setStatus("solved");
           return { summary: `refunded ${moneyText(dec)}; replied; solved`, worldStatus: "solved" };
@@ -786,7 +979,7 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
       if (!client) throw new Error(`no app client for product ${pending.product_id} in run ${pending.run_id}`);
       const runId = pending.run_id ?? undefined;
       const ctx = { run: runId, ticketId: pending.ticket_id, approval_id: pending.approval_id, webhook_id: ev.webhookId };
-      const ops = ticketOps({ client, logger, runId, ticketId: pending.ticket_id, ctx, record: (c) => calls.push({ at: new Date().toISOString(), ...c }) });
+      const ops = ticketOps({ client, memory, logger, budgetMs: callBudgetMs, runId, ticketId: pending.ticket_id, ctx, record: (c) => calls.push({ at: new Date().toISOString(), ...c }) });
       const save = (state: PendingApproval["state"]) =>
         memory.put("pending_approval", pkey, { ...pending, state, decided_at: new Date().toISOString(), decided_by: str(ev.data.by) ?? null });
 
@@ -829,41 +1022,26 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
   }
 
   /**
-   * Pays an approved refund once. Before each line: our own record of a refund under the same key,
-   * then the order's refunded amount (if what is left on the line is less than this refund, it was
-   * already paid). The world's idempotency key is the last guard.
+   * Pays an approved refund once: payRefund's guards (our record per order + line, then the
+   * order's refunded amount against the decision's snapshot) run before each line; the world's
+   * idempotency key is the last guard.
    */
   async function payApproved(ops: ReturnType<typeof ticketOps>, p: PendingApproval, runId: string | undefined): Promise<string> {
     const order = await ops.getOrder(p.order_id);
     if (!order) throw new Error(`order ${p.order_id} not found`);
-    const toPay: LineAmount[] = [];
-    const skipped: string[] = [];
-    for (const l of p.lines) {
-      const key = ops.lineKey(l, "refund");
-      if (memory.get("refund_key", runKey(runId, key))) {
-        skipped.push(`${lineName(l)} (already refunded under ${key})`);
-        continue;
-      }
-      const line = order.lines.find((x) => x.line_id === l.line_id);
-      const left = line ? line.paid_cents - line.refunded_cents : 0;
-      if (!line || left < l.amount_cents) {
-        logger.event("refund_already_on_order", { run_id: runId ?? null, ticket_id: p.ticket_id, line: lineName(l), amount: l.amount_cents, left_on_line: left, note: "not refunded again" });
-        skipped.push(`${lineName(l)} (order shows only ${left} left)`);
-        continue;
-      }
-      toPay.push(l);
-    }
-    const shipKey = ops.lineKey({ line_id: "shipping" }, "refund");
-    const shipping = p.shipping_refund_cents > 0 && !memory.get("refund_key", runKey(runId, shipKey)) ? p.shipping_refund_cents : 0;
-    const results = await ops.payRefund(p.pay_reason, toPay, shipping, p.order_id);
+    const results = await ops.payRefund(p.pay_reason, p.lines, p.shipping_refund_cents, order, p.refunded_before);
     recordRefunds(results, runId, p.ticket_id, p.order_id, p.approval_id);
     const paid = results.reduce((t, r) => t + r.amount, 0);
+    const skipped = ops.done.filter((x) => x.includes("already done"));
     return `refunded ${dollars(paid)}${skipped.length ? `; skipped ${skipped.join(", ")}` : ""}`;
   }
 
   return {
     ticketCreated,
     webhook,
+    async idle() {
+      while (background.size || inFlight.size) await Promise.allSettled([...background, ...inFlight.values()]);
+    },
     // DEFAULT (spec, Refund desk): Halden Trail names no scheduled job; answer handled, log it,
     // take no action.
     async schedule(name, d) {

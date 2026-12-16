@@ -413,9 +413,9 @@ describe("reader order: NVIDIA, then Gemini, then a person", () => {
     expect(await reader.read({ text: INJECTION_TEXT })).toMatchObject({ outcome: "facts", reader: "gemini" });
   });
 
-  it("NVIDIA 429 with a Retry-After past its 10 s budget: not waited for; Gemini then backs off inside the deadline", async () => {
+  it("NVIDIA 429 with a Retry-After past its 25 s budget: not waited for; Gemini then backs off inside the deadline", async () => {
     let t = 0;
-    const n = nv([new ModelCallError("rate_limited", "429", 20_000)]);
+    const n = nv([new ModelCallError("rate_limited", "429", 30_000)]);
     const g = gm([new ModelCallError("rate_limited", "429")]);
     const sleeps: number[] = [];
     const { reader } = setup([n.model, g.model], { now: () => t, sleep: async (ms) => void ((t += ms), sleeps.push(ms)) });

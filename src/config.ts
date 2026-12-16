@@ -65,9 +65,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
  * - HARNESS_NVIDIA_FALLBACK_MODEL (optional): DEFAULT `nvidia/nemotron-3.5-bolt-e4b`, tried before
  *   Gemini; `none` turns it off.
  * - HARNESS_NVIDIA_THINKING (optional): `off` (DEFAULT) or `on`.
- * - HARNESS_NVIDIA_BUDGET_MS (optional, default 10000): NVIDIA's whole share of a reading, so a
+ * - HARNESS_NVIDIA_BUDGET_MS (optional, default 25000; 10000 before ticket 17, raised so a busy NVIDIA
+ *   gets longer waits): NVIDIA's whole share of a reading, so a
  *   slow NVIDIA falls back to the rules quickly.
- * - HARNESS_NVIDIA_ATTEMPT_MS (optional, default 5000): the most time one NVIDIA call may take.
+ * - HARNESS_NVIDIA_ATTEMPT_MS (optional, default 12000; was 5000): the most time one NVIDIA call may take.
  * - GEMINI_API_KEY (needed to read tickets): our own free-tier key. Never written to a file or log.
  *   Without it, every ticket goes to a person.
  * - HARNESS_READER_MODEL (optional): the model name. DEFAULT `gemini-3.8-flash`, the latest stable
@@ -123,8 +124,8 @@ export function readerSettings(env: NodeJS.ProcessEnv = process.env): ReaderSett
     nvidiaApiKey: env.NVIDIA_API_KEY?.trim() || undefined,
     nvidiaModel,
     nvidiaModels,
-    nvidiaBudgetMs: ms(env.HARNESS_NVIDIA_BUDGET_MS, 10_000),
-    nvidiaAttemptTimeoutMs: ms(env.HARNESS_NVIDIA_ATTEMPT_MS, 5_000),
+    nvidiaBudgetMs: ms(env.HARNESS_NVIDIA_BUDGET_MS, 25_000),
+    nvidiaAttemptTimeoutMs: ms(env.HARNESS_NVIDIA_ATTEMPT_MS, 12_000),
     nvidiaThinkingOff: (env.HARNESS_NVIDIA_THINKING?.trim().toLowerCase() || "off") !== "on",
     models: [...nvidiaModels, ...geminiModels],
     geminiModels,
