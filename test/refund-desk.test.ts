@@ -93,14 +93,15 @@ describe("E1 end to end", () => {
     expect(rec.world_calls[3]!.args).toMatchObject({ order_id: "HT-10421", line_id: "L1", amount: 17200, idempotency_key: `${RUN}:T-1:L1:refund` });
   });
 
-  it("a ticket opened after version 2 went live follows it (E1 then needs approval: no money, a person)", async () => {
+  it("a ticket opened after version 2 went live follows it (E1 then needs approval: deferred, no money)", async () => {
     const s = setup();
     s.memory.put("live_version", runKey(RUN, "ord-1"), { version: "1.1.0", policy: 2, sinceVirtual: "2026-12-14T07:00:00-05:00" });
     s.ticket("T-1", E1_TEXT, E1_ORDER);
     const r = await s.send("T-1", "HT-10421");
-    expect(r).toMatchObject({ status: "handled", served_by_version: "1.1.0" });
+    expect(r).toMatchObject({ status: "deferred", served_by_version: "1.1.0" });
     expect(s.h.refunds).toEqual([]);
-    expect(String(r.summary)).toMatch(/needs approval \(R10\)/);
+    expect(s.h.approvals.map((x) => x.amount)).toEqual([17200]);
+    expect(String(r.summary)).toMatch(/waits for approval AP-1 .*\(R10\)/);
   });
 
   it("a world refusal mid-way ends with a note and with_person, never a guess", async () => {

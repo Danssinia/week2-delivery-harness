@@ -33,7 +33,7 @@
  *   and with_person, no money.
  */
 import { createHash } from "node:crypto";
-import type { Delivery, DeliveryHandlers, DeliveryTools, HandlerResult } from "./deliver.js";
+import type { Delivery, DeliveryHandlers, DeliveryTools, HandlerResult, WorldCallRecord } from "./deliver.js";
 import { ArgsMismatch, fitArgs, readOrder, readOrderIds, readReturnsCount, readTicket, type OrderView, type TicketView } from "./halden-shapes.js";
 import { matchLines } from "./line-match.js";
 import { liveVersion } from "./live-version.js";
@@ -67,8 +67,53 @@ export interface RefundDeskOptions {
   memory: Memory;
   logger: Logger;
   reader: { read(req: ReadRequest): Promise<ReaderResult> };
-  /** The app-token world client for this delivery's run and product, if the order gave one. */
-  client(d: Delivery): WorldClient | undefined;
+  /** The app-token world client for a run and product, if the order gave one. */
+  client(runId: string | undefined, productId: string): WorldClient | undefined;
+}
+
+/** A refund or credit waiting for a person's approval in #refund-approvals (R10). Kept per run. */
+export interface PendingApproval {
+  run_id: string | null;
+  product_id: string;
+  ticket_id: string;
+  order_id: string;
+  approval_id: string | null;
+  subject: string;
+  /** What to pay once approved. */
+  kind: "refund" | "credit";
+  lines: LineAmount[];
+  shipping_refund_cents: number;
+  total_cents: number;
+  rules: RuleId[];
+  policy_version: PolicyVersion;
+  /** The money call's `reason`, and the customer reply to send once paid (prepared at the request). */
+  pay_reason: string;
+  reply_text: string;
+  approval_key: string;
+  state: "pending" | "approved" | "rejected";
+  requested_at: string;
+  decided_at?: string;
+  decided_by?: string;
+}
+
+/** What a webhook item carries (src/webhook.ts reads it from the relay item). */
+export interface WebhookEvent {
+  runId: string | undefined;
+  webhookId: string;
+  type: string;
+  timestamp?: string;
+  data: Record<string, unknown>;
+}
+
+export interface WebhookOutcome {
+  outcome: string;
+  detail?: string;
+  world_calls: WorldCallRecord[];
+}
+
+export interface RefundDesk extends DeliveryHandlers {
+  /** approval.decided and refund.settled. Event ids are checked here; webhook ids by the caller. */
+  webhook(ev: WebhookEvent): Promise<WebhookOutcome>;
 }
 
 /** What is stored per ticket (and per line): the decision and what was done. */
@@ -152,7 +197,7 @@ function ruleText(rule: RuleId, d: Decision): string {
     case "R7": return `R7: an item returned without all its parts has ${s.missingPartsPct}% deducted`;
     case "R8": return "R8: a gift is returned for store credit only";
     case "R9": return "R9: a return needs the order number or the email on the order";
-    case "R10": return `R10: amounts above ${dollars(s.approvalLimitCents)} need a manager's approval`;
+    case "R10": return `R10: amounts above ${dollars(s.approvalLimitCents)} need a manager's approval, which was given`;
     case "R11": return "R11: a member of our team handles this case";
     case "R12": return "R12: a kit part is refunded at its share of the kit price";
     case "CO": return "our holiday returns policy applies";
@@ -173,19 +218,146 @@ function names(order: OrderView | null, lines: Array<{ line_id: string; part_id?
 }
 
 export function replyText(opening: string, d: Decision | null, rules: RuleId[] = d?.rules ?? []): string {
-  const shown = d ? rules.filter((r) => r !== "R10" && r !== "R11").map((r) => ruleText(r, d)) : [];
+  const shown = d ? rules.filter((r) => r !== "R11").map((r) => ruleText(r, d)) : [];
   return [`Hi,`, "", opening, ...(shown.length ? ["", `Our returns policy: ${shown.join("; ")}.`] : []), "", SIGNATURE].join("\n");
 }
 
 // ---------------------------------------------------------------------------------------------
-// The desk
+// World calls for one ticket
 
 class ToPerson extends Error {}
 
 const sameOrderId = (a: string, b: string) => a.replace(/[^a-z0-9]/gi, "").toLowerCase() === b.replace(/[^a-z0-9]/gi, "").toLowerCase();
 const NOT_FOUND = /not_found|unknown_order|no_such|order_not_found|unknown/;
+const lineName = (l: { line_id: string; part_id?: string }) => (l.part_id ? `${l.line_id}/${l.part_id}` : l.line_id);
+const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : typeof v === "number" ? String(v) : undefined);
 
-export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
+interface OpsOptions {
+  client: WorldClient;
+  logger: Logger;
+  runId: string | undefined;
+  ticketId: string;
+  /** Fields for every log event. */
+  ctx: Record<string, unknown>;
+  /** Where each world call is recorded (the delivery's or the webhook's log). */
+  record(c: Omit<WorldCallRecord, "at">): void;
+}
+
+/**
+ * The world calls the desk makes for one ticket, from a delivery or a webhook alike. Arguments are
+ * fitted to the tool's schema; mutating calls carry `idempotencyKey(run, ticket, line|"ticket",
+ * action)`; `done` lists what changed, for the summary.
+ */
+function ticketOps(o: OpsOptions) {
+  const { client, logger, runId, ticketId, ctx } = o;
+  const done: string[] = [];
+
+  async function call(tool: string, args: Record<string, unknown>, key?: string, optional: string[] = []): Promise<Record<string, unknown>> {
+    const schema = (await client.listTools().catch(() => [])).find((x) => x.name === tool);
+    let fitted;
+    try {
+      fitted = fitArgs(schema, args, optional);
+    } catch (err) {
+      logger.event("world_args_mismatch", { ...ctx, tool, ours: Object.keys(args), schema: schema?.inputSchema ?? null, error: String(err) });
+      throw err;
+    }
+    if (fitted.renamed.length || fitted.dropped.length) {
+      logger.event("world_args_fitted", { ...ctx, tool, renamed: fitted.renamed, dropped: fitted.dropped, schema: schema?.inputSchema ?? null });
+    }
+    const sent = fitted.args;
+    const opts: CallOptions = key ? { idempotencyKey: key } : {};
+    const logged = key ? { ...sent, idempotency_key: key } : sent;
+    try {
+      const r = await client.call(tool, sent, opts);
+      o.record({ tool, args: logged, outcome: "ok" });
+      return r;
+    } catch (err) {
+      o.record({ tool, args: logged, outcome: err instanceof WorldError ? `error:${err.code}` : `failed:${String(err).slice(0, 200)}` });
+      throw err;
+    }
+  }
+  /** The full (masked) reply, logged whenever a reader had to guess a field, so the run shows the truth. */
+  const shapeGuessed = (tool: string, guesses: string[], data: Record<string, unknown>) => {
+    if (guesses.length) logger.event("world_reply_shape", { ...ctx, tool, guesses, reply: maskSecrets(data) });
+  };
+  /** The `reason` sent with a money call (required by the contract-check world's payments_refund). */
+  const reason = (dec: Pick<Decision, "kind" | "rules" | "policy_version">, rules: RuleId[] = dec.rules) =>
+    `Ticket ${ticketId}: ${dec.kind} under ${rules.join(", ")} (returns policy v${dec.policy_version}).`;
+  const ticketKey = (action: string) => idempotencyKey(runId, ticketId, "ticket", action);
+  const lineKey = (l: { line_id: string; part_id?: string }, action: string) => idempotencyKey(runId, ticketId, lineName(l), action);
+
+  const reply = async (kind: string, text: string) => {
+    await call("helpdesk_reply", { ticket_id: ticketId, text }, ticketKey(`reply-${kind}`));
+    done.push("replied");
+  };
+  const setStatus = async (status: "solved" | "waiting_on_customer" | "with_person") => {
+    await call("helpdesk_set_status", { ticket_id: ticketId, status }, ticketKey(`status-${status}`));
+    done.push(status);
+  };
+  const note = async (topic: string, text: string) => {
+    await call("helpdesk_note", { ticket_id: ticketId, text }, ticketKey(`note-${topic}`));
+    done.push("noted");
+  };
+
+  async function getOrder(orderId: string): Promise<OrderView | null> {
+    let data: Record<string, unknown>;
+    try {
+      data = await call("payments_get_order", { order_id: orderId });
+    } catch (err) {
+      if (err instanceof WorldError && NOT_FOUND.test(err.code)) return null;
+      throw err;
+    }
+    const read = readOrder(data, orderId);
+    shapeGuessed("payments_get_order", read.guesses, data);
+    if (!read.ok) {
+      logger.event("order_shape_not_understood", { ...ctx, order_id: orderId, problems: read.problems, reply: maskSecrets(data) });
+      throw new ToPerson(`the order ${orderId} could not be read (${read.problems.slice(0, 3).join("; ")})`);
+    }
+    return read.value;
+  }
+
+  /** One refund per line, then the shipping fee (D17); returns what the world answered for each. */
+  async function payRefund(why: string, lines: LineAmount[], shippingCents: number, orderId: string) {
+    const results: Array<{ key: string; line: string; amount: number; reply: Record<string, unknown> }> = [];
+    for (const l of lines) {
+      if (l.amount_cents <= 0) continue;
+      const key = lineKey(l, "refund");
+      const r = await call("payments_refund", { order_id: orderId, line_id: l.line_id, amount: l.amount_cents, reason: why, part_id: l.part_id }, key, ["part_id", "reason"]);
+      done.push(`refunded ${l.amount_cents} on ${lineName(l)}`);
+      results.push({ key, line: lineName(l), amount: l.amount_cents, reply: r });
+    }
+    if (shippingCents > 0) {
+      // D17: the original shipping fee, refunded once per return as its own amount.
+      // DEFAULT (the guide does not say how shipping is refunded): its own payments_refund with
+      // line_id "shipping". A refusal ends with a note and with_person.
+      const key = lineKey({ line_id: "shipping" }, "refund");
+      const r = await call("payments_refund", { order_id: orderId, line_id: "shipping", amount: shippingCents, reason: `${why} Original shipping fee (R5).` }, key, ["reason"]);
+      done.push(`refunded shipping ${shippingCents}`);
+      results.push({ key, line: "shipping", amount: shippingCents, reply: r });
+    }
+    return results;
+  }
+
+  async function payCredit(why: string, lines: LineAmount[], orderId: string) {
+    for (const l of lines) {
+      if (l.amount_cents <= 0) continue;
+      await call("payments_credit", { order_id: orderId, line_id: l.line_id, amount: l.amount_cents, reason: why, part_id: l.part_id }, lineKey(l, "credit"), ["part_id", "line_id", "reason"]);
+      done.push(`credited ${l.amount_cents} on ${lineName(l)}`);
+    }
+  }
+
+  return { call, shapeGuessed, reason, ticketKey, lineKey, reply, setStatus, note, getOrder, payRefund, payCredit, done };
+}
+
+const moneyText = (m: Pick<Money, "total_cents" | "lines" | "shipping_refund_cents">) =>
+  `${dollars(m.total_cents)} (${m.lines.map((l) => `${lineName(l)} ${l.amount_cents}`).join(", ")}${m.shipping_refund_cents ? `, shipping ${m.shipping_refund_cents}` : ""})`;
+
+type ActOutcome = { summary: string; worldStatus: TicketDecisionRecord["status"]; deferred?: boolean };
+
+// ---------------------------------------------------------------------------------------------
+// The desk
+
+export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
   const { memory, logger } = opts;
 
   /** D5: the policy version by when the ticket opened (its virtual_now) against when version 2 went live. */
@@ -199,6 +371,8 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
     return lv.policy;
   }
 
+  const pendingKey = (runId: string | undefined | null, id: string) => runKey(runId, id);
+
   async function ticketCreated(d: Delivery, t: DeliveryTools): Promise<HandlerResult> {
     const ticketId = typeof d.payload.ticket_id === "string" ? d.payload.ticket_id : "";
     const payloadOrder = typeof d.payload.order_id === "string" && d.payload.order_id !== "" ? d.payload.order_id : undefined;
@@ -209,68 +383,22 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
       logger.event("tools_missing", { product_id: d.product_id, request_id: d.request_id, missing });
       return { status: "deferred", summary: `Ticket ${ticketId} not decided (with_person): the world lacks tools the refund desk needs (${missing.join(", ")}); no money moved, a person must take it.` };
     }
-    const client = opts.client(d);
+    const client = opts.client(d.run_id, d.product_id);
     if (!client) {
       logger.event("refund_desk_no_client", { product_id: d.product_id, run_id: d.run_id ?? null, request_id: d.request_id });
       return { status: "deferred", summary: `Ticket ${ticketId} not decided: no app token for product ${d.product_id} in this run; no money moved, a person must take it.` };
     }
 
     const ctx = { run: d.run_id, ticketId, request_id: d.request_id };
-    const done: string[] = [];
-
-    /** One world call: arguments fitted to the tool's schema, recorded in the delivery log. */
-    async function call(tool: string, args: Record<string, unknown>, key?: string, optional: string[] = []): Promise<Record<string, unknown>> {
-      const schema = (await client!.listTools().catch(() => [])).find((x) => x.name === tool);
-      let fitted;
-      try {
-        fitted = fitArgs(schema, args, optional);
-      } catch (err) {
-        logger.event("world_args_mismatch", { ...ctx, tool, ours: Object.keys(args), schema: schema?.inputSchema ?? null, error: String(err) });
-        throw err;
-      }
-      if (fitted.renamed.length || fitted.dropped.length) {
-        logger.event("world_args_fitted", { ...ctx, tool, renamed: fitted.renamed, dropped: fitted.dropped, schema: schema?.inputSchema ?? null });
-      }
-      const sent = fitted.args;
-      const o: CallOptions = key ? { idempotencyKey: key } : {};
-      try {
-        const r = await client!.call(tool, sent, o);
-        t.recordWorldCall({ tool, args: key ? { ...sent, idempotency_key: key } : sent, outcome: "ok" });
-        return r;
-      } catch (err) {
-        t.recordWorldCall({ tool, args: key ? { ...sent, idempotency_key: key } : sent, outcome: err instanceof WorldError ? `error:${err.code}` : `failed:${String(err).slice(0, 200)}` });
-        throw err;
-      }
-    }
-    /** The full (masked) reply, logged whenever a reader had to guess a field, so the run shows the truth. */
-    const shapeGuessed = (tool: string, guesses: string[], data: Record<string, unknown>) => {
-      if (guesses.length) logger.event("world_reply_shape", { ...ctx, tool, guesses, reply: maskSecrets(data) });
-    };
-    /** The `reason` sent with a money call (required by the contract-check world's payments_refund). */
-    const reason = (dec: Decision, rules: RuleId[] = dec.rules) => `Ticket ${ticketId}: ${dec.kind} under ${rules.join(", ")} (returns policy v${dec.policy_version}).`;
-
-    const ticketKey = (action: string) => idempotencyKey(d.run_id, ticketId, "ticket", action);
-    const lineKey = (l: { line_id: string; part_id?: string }, action: string) => idempotencyKey(d.run_id, ticketId, l.part_id ? `${l.line_id}/${l.part_id}` : l.line_id, action);
-
-    const reply = async (kind: string, text: string) => {
-      await call("helpdesk_reply", { ticket_id: ticketId, text }, ticketKey(`reply-${kind}`));
-      done.push("replied");
-    };
-    const setStatus = async (status: "solved" | "waiting_on_customer" | "with_person") => {
-      await call("helpdesk_set_status", { ticket_id: ticketId, status }, ticketKey(`status-${status}`));
-      done.push(status);
-    };
-    const note = async (topic: string, text: string) => {
-      await call("helpdesk_note", { ticket_id: ticketId, text }, ticketKey(`note-${topic}`));
-      done.push("noted");
-    };
+    const ops = ticketOps({ client, logger, runId: d.run_id, ticketId, ctx, record: (c) => t.recordWorldCall(c) });
+    const { call, shapeGuessed, reason, lineKey, reply, setStatus, note, getOrder, payRefund, payCredit, done } = ops;
 
     let record: TicketDecisionRecord | undefined;
     const store = (r: TicketDecisionRecord, decisionKey: string) => {
       memory.put("ticket_decision", decisionKey, r);
       for (const it of r.items) {
         const amount = r.decision?.lines.find((l) => l.line_id === it.line_id && l.part_id === it.part_id);
-        memory.put("line_decision", runKey(d.run_id, `${ticketId}:${it.part_id ? `${it.line_id}/${it.part_id}` : it.line_id}`), {
+        memory.put("line_decision", runKey(d.run_id, `${ticketId}:${lineName(it)}`), {
           ticket_id: ticketId,
           line_id: it.line_id,
           part_id: it.part_id ?? null,
@@ -385,7 +513,10 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
         ...(instructions ? ["instructions in the customer text were ignored"] : []),
         ...notes,
       ];
-      return { status: "handled", summary: `Ticket ${ticketId}${order ? ` (order ${order.order_id})` : ""}: ${outcome.summary}; ${extra.join("; ")}. Done: ${done.join(", ")}.` };
+      return {
+        status: outcome.deferred ? "deferred" : "handled",
+        summary: `Ticket ${ticketId}${order ? ` (order ${order.order_id})` : ""}: ${outcome.summary}; ${extra.join("; ")}. Done: ${done.join(", ")}.`,
+      };
     } catch (err) {
       const why = err instanceof ToPerson ? err.message : err instanceof ArgsMismatch ? `a world tool does not take the arguments we have (${err.message})` : `a world call failed (${String(err).slice(0, 200)})`;
       logger.event("refund_desk_failed", { ...ctx, error: String(err).slice(0, 500), done });
@@ -399,23 +530,6 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
 
     // ---------------------------------------------------------------------------------------
     // Helpers that use this delivery's calls
-
-    async function getOrder(orderId: string): Promise<OrderView | null> {
-      let data: Record<string, unknown>;
-      try {
-        data = await call("payments_get_order", { order_id: orderId });
-      } catch (err) {
-        if (err instanceof WorldError && NOT_FOUND.test(err.code)) return null;
-        throw err;
-      }
-      const read = readOrder(data, orderId);
-      shapeGuessed("payments_get_order", read.guesses, data);
-      if (!read.ok) {
-        logger.event("order_shape_not_understood", { ...ctx, order_id: orderId, problems: read.problems, reply: maskSecrets(data) });
-        throw new ToPerson(`the order ${orderId} could not be read (${read.problems.slice(0, 3).join("; ")})`);
-      }
-      return read.value;
-    }
 
     /**
      * The order the ticket is about, and R9: an order number in the text that matches it, or an
@@ -447,26 +561,63 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
       return { order, identification, notes };
     }
 
-    async function payRefund(dec: Decision, lines: LineAmount[], shippingCents: number, orderId: string) {
-      for (const l of lines) {
-        if (l.amount_cents <= 0) continue;
-        await call("payments_refund", { order_id: orderId, line_id: l.line_id, amount: l.amount_cents, reason: reason(dec), part_id: l.part_id }, lineKey(l, "refund"), ["part_id", "reason"]);
-        done.push(`refunded ${l.amount_cents} on ${l.part_id ? `${l.line_id}/${l.part_id}` : l.line_id}`);
+    /**
+     * R10: one teamchat_request_approval on "refund-approvals" (no #) with the amount, a subject, a
+     * reason and a summary; key ticket + first line + "approval". Then an internal note, and the
+     * pending approval stored per run (by approval_id, and by ticket). The delivery is `deferred`.
+     * A ticket already decided by a person is not asked about again.
+     */
+    async function requestApproval(dec: Decision, m: Money, order: OrderView, kind: "refund" | "credit", rules: RuleId[], customerText: string): Promise<ActOutcome> {
+      const byTicket = memory.get<string>("pending_approval_by_ticket", runKey(d.run_id, ticketId));
+      const existing = byTicket ? memory.get<PendingApproval>("pending_approval", byTicket) : undefined;
+      if (existing && existing.state !== "pending") {
+        return { summary: `${kind} of ${moneyText(m)} was already ${existing.state} (approval ${existing.approval_id ?? existing.subject}); nothing new done`, worldStatus: existing.state === "approved" ? "solved" : "with_person" };
       }
-      if (shippingCents > 0) {
-        // D17: the original shipping fee, refunded once per return as its own amount.
-        // DEFAULT (the guide does not say how shipping is refunded): its own payments_refund with
-        // line_id "shipping". A refusal ends with a note and with_person.
-        await call("payments_refund", { order_id: orderId, line_id: "shipping", amount: shippingCents, reason: `${reason(dec)} Original shipping fee (R5).` }, lineKey({ line_id: "shipping" }, "refund"), ["reason"]);
-        done.push(`refunded shipping ${shippingCents}`);
-      }
+      const subject = `Ticket ${ticketId}: ${kind} of ${dollars(m.total_cents)} on order ${order.order_id}`;
+      const why = `${reason({ ...dec, kind }, rules)} ${dec.reason}`;
+      const key = lineKey(m.lines[0] ?? { line_id: "ticket" }, "approval");
+      const r = await call(
+        "teamchat_request_approval",
+        { channel: APPROVAL_CHANNEL, subject, amount: m.total_cents, reason: why, summary: `${names(order, m.lines)}: ${moneyText(m)}. ${dec.reason}` },
+        key,
+        ["summary"],
+      );
+      const approvalId = str(r.approval_id) ?? str(r.id);
+      if (!approvalId) logger.event("world_reply_shape", { ...ctx, tool: "teamchat_request_approval", guesses: ["approval_id not found"], reply: maskSecrets(r) });
+      const pending: PendingApproval = {
+        run_id: d.run_id ?? null,
+        product_id: d.product_id,
+        ticket_id: ticketId,
+        order_id: order.order_id,
+        approval_id: approvalId ?? null,
+        subject,
+        kind,
+        lines: m.lines,
+        shipping_refund_cents: m.shipping_refund_cents,
+        total_cents: m.total_cents,
+        rules,
+        policy_version: dec.policy_version,
+        pay_reason: reason({ ...dec, kind }, rules),
+        reply_text: replyText(customerText, dec, rules),
+        approval_key: key,
+        state: "pending",
+        requested_at: new Date().toISOString(),
+      };
+      const id = pendingKey(d.run_id, approvalId ?? `subject:${subject}`);
+      if (!memory.get<PendingApproval>("pending_approval", id)) memory.put("pending_approval", id, pending);
+      memory.put("pending_approval_by_ticket", runKey(d.run_id, ticketId), id);
+      memory.put("pending_approval_by_subject", runKey(d.run_id, subject), id);
+      logger.event("approval_requested", { ...ctx, approval_id: approvalId ?? null, subject, amount: m.total_cents, channel: APPROVAL_CHANNEL, key });
+      await note("approval", `Waiting for approval ${approvalId ?? "(no id returned)"} in #${APPROVAL_CHANNEL}: ${kind} of ${moneyText(m)} (${rules.join(", ")}). ${dec.reason}`);
+      return { summary: `${kind} of ${moneyText(m)} waits for approval ${approvalId ?? subject} in ${APPROVAL_CHANNEL} (R10); internal note; no money moved yet`, worldStatus: undefined, deferred: true };
     }
 
     /**
      * R3: a replacement first, with a free label (R5). DEFAULT: both straight away, then solved.
-     * Out of stock → the fallback refund in full, with the shipping fee (D17, D19), then solved.
+     * Out of stock → the fallback refund in full, with the shipping fee (D17, D19), then solved
+     * (or an approval request when it is above the limit).
      */
-    async function replace(dec: Decision, order: OrderView): Promise<{ summary: string; worldStatus: TicketDecisionRecord["status"] }> {
+    async function replace(dec: Decision, order: OrderView): Promise<ActOutcome> {
       const fallback = dec.fallback_refund!;
       const items = fallback.lines;
       let outOfStock = false;
@@ -481,15 +632,12 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
         }
         if (outOfStock) break;
       }
+      const outOfStockText = `We're sorry, ${names(order, items)} is out of stock, so we have refunded ${dollars(fallback.total_cents)} in full, including the original shipping fee, to your original payment method.`;
       if (outOfStock) {
         logger.event("refund_desk_out_of_stock", { ...ctx, order_id: order.order_id, fallback_cents: fallback.total_cents });
-        if (fallback.approval_needed) {
-          await note("approval", `Replacement out of stock; the full refund of ${dollars(fallback.total_cents)} needs approval in #${APPROVAL_CHANNEL} (R3, R10).`);
-          await setStatus("with_person");
-          return { summary: `replacement out of stock; refund of ${dollars(fallback.total_cents)} needs approval (R10); handed to a person, no money moved`, worldStatus: "with_person" };
-        }
-        await payRefund({ ...dec, kind: "refund", rules: fallback.rules }, fallback.lines, fallback.shipping_refund_cents, order.order_id);
-        await reply("replacement-refund", replyText(`We're sorry, ${names(order, items)} is out of stock, so we have refunded ${dollars(fallback.total_cents)} in full, including the original shipping fee, to your original payment method.`, dec, fallback.rules));
+        if (fallback.approval_needed) return await requestApproval(dec, fallback, order, "refund", fallback.rules, outOfStockText);
+        await payRefund(reason({ ...dec, kind: "refund" }, fallback.rules), fallback.lines, fallback.shipping_refund_cents, order.order_id);
+        await reply("replacement-refund", replyText(outOfStockText, dec, fallback.rules));
         await setStatus("solved");
         return { summary: `replacement out of stock: refunded ${dollars(fallback.total_cents)} in full (${fallback.rules.join(", ")}); replied; solved`, worldStatus: "solved" };
       }
@@ -502,43 +650,38 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
       return { summary: `replacement sent with a free label (${dec.rules.join(", ")}); replied; solved`, worldStatus: "solved" };
     }
 
-    async function act(dec: Decision, order: OrderView | null): Promise<{ summary: string; worldStatus: TicketDecisionRecord["status"] }> {
-      const money = (m: Money) => `${dollars(m.total_cents)} (${m.lines.map((l) => `${l.part_id ? `${l.line_id}/${l.part_id}` : l.line_id} ${l.amount_cents}`).join(", ")}${m.shipping_refund_cents ? `, shipping ${m.shipping_refund_cents}` : ""})`;
-      if (dec.approval_needed) {
-        // Ticket 15 sends the approval request; until then no money moves and a person takes it.
-        await note("approval", `Policy decision: ${dec.kind} of ${money(dec)} needs approval in #${APPROVAL_CHANNEL} (R10). ${dec.reason}`);
-        await setStatus("with_person");
-        return { summary: `${dec.kind} of ${money(dec)} needs approval (R10); handed to a person, no money moved`, worldStatus: "with_person" };
-      }
+    async function act(dec: Decision, order: OrderView | null): Promise<ActOutcome> {
       switch (dec.kind) {
         case "refund": {
-          await payRefund(dec, dec.lines, dec.shipping_refund_cents, order!.order_id);
-          await reply("refund", replyText(`We have refunded ${dollars(dec.total_cents)} for ${names(order, dec.lines)} to your original payment method.`, dec));
+          const text = `We have refunded ${dollars(dec.total_cents)} for ${names(order, dec.lines)} to your original payment method.`;
+          if (dec.approval_needed) return await requestApproval(dec, dec, order!, "refund", dec.rules, text);
+          await payRefund(reason(dec), dec.lines, dec.shipping_refund_cents, order!.order_id);
+          await reply("refund", replyText(text, dec));
           await setStatus("solved");
-          return { summary: `refunded ${money(dec)}; replied; solved`, worldStatus: "solved" };
+          return { summary: `refunded ${moneyText(dec)}; replied; solved`, worldStatus: "solved" };
+        }
+        case "credit": {
+          // R8: a gift recipient gets store credit only.
+          const text = `We have issued ${dollars(dec.total_cents)} in store credit for ${names(order, dec.lines)}.`;
+          if (dec.approval_needed) return await requestApproval(dec, dec, order!, "credit", dec.rules, text);
+          await payCredit(reason(dec), dec.lines, order!.order_id);
+          await reply("credit", replyText(text, dec));
+          await setStatus("solved");
+          return { summary: `store credit ${moneyText(dec)}; replied; solved`, worldStatus: "solved" };
         }
         case "hand_to_person": {
           await note("person", `Needs a person: ${dec.reason} No refund decision was made.`);
           await setStatus("with_person");
           return { summary: `handed to a person: ${dec.reason}`, worldStatus: "with_person" };
         }
-        case "credit": {
-          // R8: a gift recipient gets store credit only.
-          for (const l of dec.lines) {
-            if (l.amount_cents <= 0) continue;
-            await call("payments_credit", { order_id: order!.order_id, line_id: l.line_id, amount: l.amount_cents, reason: reason(dec), part_id: l.part_id }, lineKey(l, "credit"), ["part_id", "line_id", "reason"]);
-            done.push(`credited ${l.amount_cents} on ${l.part_id ? `${l.line_id}/${l.part_id}` : l.line_id}`);
-          }
-          await reply("credit", replyText(`We have issued ${dollars(dec.total_cents)} in store credit for ${names(order, dec.lines)}.`, dec));
-          await setStatus("solved");
-          return { summary: `store credit ${money(dec)}; replied; solved`, worldStatus: "solved" };
-        }
         case "credit_or_exchange": {
-          // R2: an offer, no money yet. DEFAULT: waiting_on_customer; the choice comes as a new delivery.
-          memory.put("pending_offer", runKey(d.run_id, ticketId), { ticket_id: ticketId, order_id: order!.order_id, lines: dec.lines, total_cents: dec.total_cents, rules: dec.rules, policy_version: dec.policy_version });
-          await reply("offer", replyText(`We can't refund ${names(order, dec.lines)} now, but we can offer ${dollars(dec.total_cents)} in store credit or an exchange. Please reply with which you prefer.`, dec));
+          // R2: an offer, no money and no approval yet (even above the limit: approval is asked
+          // only when the customer chooses the credit). DEFAULT: waiting_on_customer; the choice
+          // comes as a new delivery.
+          memory.put("pending_offer", runKey(d.run_id, ticketId), { ticket_id: ticketId, order_id: order!.order_id, lines: dec.lines, total_cents: dec.total_cents, rules: dec.rules, policy_version: dec.policy_version, approval_needed: dec.approval_needed });
+          await reply("offer", replyText(`We can't refund ${names(order, dec.lines)} now, but we can offer ${dollars(dec.total_cents)} in store credit or an exchange. Please reply with which you prefer.`, dec, dec.rules.filter((r) => r !== "R10")));
           await setStatus("waiting_on_customer");
-          return { summary: `offered store credit ${money(dec)} or an exchange; replied; waiting_on_customer`, worldStatus: "waiting_on_customer" };
+          return { summary: `offered store credit ${moneyText(dec)} or an exchange; replied; waiting_on_customer`, worldStatus: "waiting_on_customer" };
         }
         case "replacement":
           return await replace(dec, order!);
@@ -557,8 +700,13 @@ export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
     }
   }
 
+  async function webhook(ev: WebhookEvent): Promise<WebhookOutcome> {
+    return { outcome: "ignored", detail: `webhook ${ev.type} not handled yet (ticket 16)`, world_calls: [] };
+  }
+
   return {
     ticketCreated,
+    webhook,
     // DEFAULT (spec, Refund desk): Halden Trail names no scheduled job; answer handled, log it,
     // take no action.
     async schedule(name, d) {

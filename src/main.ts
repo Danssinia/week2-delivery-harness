@@ -47,7 +47,7 @@ async function main() {
     nvidiaAttemptTimeoutMs: rs.nvidiaAttemptTimeoutMs,
   });
   // The refund desk gets the app-token client for the delivery's run and product, never the factory one.
-  const handlers = createRefundDesk({ memory, logger, reader, client: (d) => orders.appClient(d.product_id, d.run_id) });
+  const handlers = createRefundDesk({ memory, logger, reader, client: (runId, productId) => orders.appClient(productId, runId) });
   const deliver = createDeliver({ memory, logger, handlers });
   const relay = new ReconnectingRelay(
     () => connectRelay(config.relayUrl, config.relayKey),

@@ -1,6 +1,7 @@
 /**
  * The order's background job for a new product (spec, Modules 3; ticket 06):
- *   view → discovery (ticket 07) → policy pages → mark_build_complete → live.
+ *   view → discovery (ticket 07) → practice samples (one ticket, one order, logged) → policy pages
+ *   → mark_build_complete → live.
  *
  * - Uses the factory token only (`ctx.factory`).
  * - `world.expires_at` is checked before each step. DEFAULT: a step does not start with less
@@ -13,6 +14,7 @@
  * - A change order is ticket 18; until then it ends `failed` with a note.
  */
 import { setLiveVersion } from "./live-version.js";
+import { samplePracticeShapes } from "./practice-samples.js";
 import { runKey } from "./run-scope.js";
 import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
@@ -138,6 +140,14 @@ export function createBuildJob(opts: BuildJobOptions): BuildJob {
         setState("discovering", { stage: "discovery" });
         await opts.discover({ order, world, view, clock });
       }
+
+      // 2b. one ticket and one order from the practice copy, logged whole (masked), to learn the
+      //     real field names before the shift. Best effort; never fails the build.
+      step("practice samples");
+      setState("building", { stage: "practice samples" });
+      await samplePracticeShapes({ world, logger, view, toolNames: tools.map((t) => t.name), ids }).catch((err) =>
+        logger.event("practice_samples_failed", { ...ids, error: String(err) }),
+      );
 
       // 3. the policy pages, when the world offers them. DEFAULT: optional; a failure here is
       //    logged and the build goes on; the rules R1-R12 from the brief are in code either way.
