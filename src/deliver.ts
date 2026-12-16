@@ -17,7 +17,7 @@
  *   no world call ("the same decision when a request is sent again"). The original is looked up in
  *   the same run only. If it is unknown there, the delivery is served as new.
  * - Routing by kind: `ticket.created` → the ticket handler; `schedule.<name>` → the schedule
- *   handler. Both are stubs here; ticket 13 adds the real refund desk.
+ *   handler. The real handlers are the refund desk's (src/refund-desk.ts).
  * - `served_by_version` is the live version when the delivery is taken (src/live-version.ts).
  * - One delivery record per delivery served, in the shape Final 3's `deliveries/` needs ("each
  *   delivery your harness served, with its request id, the version that served it, its status and
@@ -28,7 +28,6 @@ import { liveVersion } from "./live-version.js";
 import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
 import { runKey } from "./run-scope.js";
-import { HALDEN_TICKET_TOOLS, missingTools, worldTools } from "./world-tools.js";
 
 export type DeliveryStatus = "handled" | "deferred" | "rejected";
 
@@ -73,36 +72,6 @@ export interface DeliveryHandlers {
   schedule(name: string, d: Delivery, t: DeliveryTools): Promise<HandlerResult>;
 }
 
-/**
- * Placeholders until ticket 13 (the refund desk). They make no world call.
- *
- * A ticket is never answered `handled` here: nothing was done for it. It is `deferred` with a
- * summary saying a person must take it (DEFAULT). When the world's tool list is known and lacks a
- * tool the refund desk needs, the summary and the log name the missing tools.
- */
-export function createStubHandlers(memory?: Memory, logger?: Logger): DeliveryHandlers {
-  return {
-    async ticketCreated(d) {
-      const missing = memory ? missingTools(worldTools(memory, runKey(d.run_id, d.product_id)), HALDEN_TICKET_TOOLS) : [];
-      if (missing.length) logger?.event("tools_missing", { product_id: d.product_id, request_id: d.request_id, missing });
-      const ticket = typeof d.payload.ticket_id === "string" ? ` ${d.payload.ticket_id}` : "";
-      return {
-        status: "deferred",
-        summary:
-          `Ticket${ticket} not decided: the refund desk is not built yet (ticket 13), so no money moved and a person must take it (with_person).` +
-          (missing.length ? ` The world also lacks tools it needs: ${missing.join(", ")}.` : ""),
-      };
-    },
-    // DEFAULT (spec, Refund desk): Halden Trail names no scheduled job; answer handled, log it,
-    // take no action.
-    async schedule(name) {
-      return { status: "handled", summary: `Scheduled job "${name}" noted; no action taken.` };
-    },
-  };
-}
-
-export const stubHandlers: DeliveryHandlers = createStubHandlers();
-
 /** One line of the delivery log. */
 export interface DeliveryRecord {
   run_id: string | null;
@@ -133,7 +102,8 @@ interface DeliverAnswer {
 export interface DeliverOptions {
   memory: Memory;
   logger: Logger;
-  handlers?: DeliveryHandlers;
+  /** The kind handlers: the refund desk (src/refund-desk.ts). */
+  handlers: DeliveryHandlers;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -144,7 +114,7 @@ function shorten(summary: string): string {
 
 export function createDeliver(opts: DeliverOptions): ToolHandler {
   const { memory, logger } = opts;
-  const handlers = opts.handlers ?? createStubHandlers(memory, logger);
+  const handlers = opts.handlers;
 
   async function serve(args: Record<string, unknown>, ctx: CallContext, requestId: string) {
     const started = Date.now();

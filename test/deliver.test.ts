@@ -1,5 +1,6 @@
 import { afterEach, describe as group, expect, it } from "vitest";
-import { createDeliver, stubHandlers, type Delivery, type DeliveryHandlers } from "../src/deliver.js";
+import { createDeliver, type Delivery, type DeliveryHandlers } from "../src/deliver.js";
+import { stubHandlers } from "./stub-handlers.js";
 import { createFrontDoor } from "../src/front-door.js";
 import { setLiveVersion } from "../src/live-version.js";
 import { runKey } from "../src/run-scope.js";
@@ -67,7 +68,7 @@ group("deliver", () => {
         request_id: "r-1",
         status: "deferred",
         served_by_version: "1.0.0",
-        summary: expect.stringMatching(/not decided.*ticket 13.*with_person/),
+        summary: expect.stringMatching(/T-1001 not decided/),
       },
     });
   });

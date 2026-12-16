@@ -41,6 +41,8 @@ export class FakeWorld {
   errors: Record<string, string> = {};
   /** Answer each call after this many ms. */
   delayMs = 0;
+  /** Halden Trail's help desk and payments (see HaldenState). */
+  halden: HaldenState = emptyHalden();
   private marked: Record<string, unknown> | undefined;
   private seq = 0;
   connections = 0;
@@ -59,6 +61,7 @@ export class FakeWorld {
         { name: "policy_list", inputSchema: { type: "object", properties: {} } },
         { name: "policy_read", inputSchema: { type: "object", properties: { policy_id: {} }, required: ["policy_id"] } },
         { name: "mark_build_complete", inputSchema: { type: "object", properties: { order_id: {}, release: {} } } },
+        ...HALDEN_SCHEMAS,
       ],
       close: async () => {},
     };
@@ -110,15 +113,200 @@ export class FakeWorld {
         }
         return ok({ ...this.marked, repeat: true });
       }
-      case "helpdesk_get_ticket":
-        return ok({ ticket_id: args.ticket_id, ticket: { text: "" }, text: "Too big, want my money back.", replies: [] });
-      case "helpdesk_note":
-        return ok({ noted: true, idempotency_key: args.idempotency_key });
-      default:
+      default: {
+        const h = this.haldenTool(tool, args);
+        if (h) return h;
         return err("unknown_tool", tool);
+      }
     }
   }
+
+  /** Halden Trail's tools. Mutating ones answer the first result again for a repeated idempotency key. */
+  private haldenTool(tool: string, args: Record<string, unknown>): RawToolResult | undefined {
+    const h = this.halden;
+    const schema = HALDEN_SCHEMAS.find((t) => t.name === tool);
+    if (!schema) return undefined;
+    const props = schema.inputSchema.properties as Record<string, unknown>;
+    const extra = Object.keys(args).filter((k) => !(k in props));
+    if (extra.length) return err("invalid_arguments", `unknown arguments: ${extra.join(", ")}`);
+    const missing = (schema.inputSchema.required as string[]).filter((r) => args[r] === undefined);
+    if (missing.length) return err("invalid_arguments", `missing: ${missing.join(", ")}`);
+
+    const key = args.idempotency_key as string | undefined;
+    if (key !== undefined) {
+      const first = h.byKey.get(key);
+      if (first) return first;
+    }
+    const answer = (r: RawToolResult) => {
+      if (key !== undefined && (r.structuredContent as { ok: boolean }).ok) h.byKey.set(key, r);
+      return r;
+    };
+    const order = (id: unknown) => h.orders.find((o) => o.order_id === id);
+
+    switch (tool) {
+      case "helpdesk_get_ticket": {
+        const t = h.tickets[String(args.ticket_id)];
+        if (!t) return ok({ ticket_id: args.ticket_id, ticket: { text: "" }, text: "Too big, want my money back.", replies: [], merged_into: null });
+        // Real shape: routine tickets keep ticket.text empty; the message is in top-level text.
+        return ok({ ticket_id: args.ticket_id, ticket: { text: "", subject: "Return", requester_email: t.email ?? null, status: t.status ?? "open" }, text: t.text, replies: [], merged_into: null });
+      }
+      case "helpdesk_reply":
+        h.replies.push({ ticket_id: String(args.ticket_id), text: String(args.text) });
+        return answer(ok({ ticket_id: args.ticket_id, reply_id: `R-${h.replies.length}` }));
+      case "helpdesk_note":
+        h.notes.push({ ticket_id: String(args.ticket_id), text: String(args.text) });
+        return answer(ok({ ticket_id: args.ticket_id, note_id: `N-${h.notes.length}` }));
+      case "helpdesk_set_status": {
+        const status = String(args.status);
+        if (!["waiting_on_customer", "with_person", "solved"].includes(status)) return err("invalid_status", status);
+        h.statuses.push({ ticket_id: String(args.ticket_id), status });
+        const t = h.tickets[String(args.ticket_id)];
+        if (t) t.status = status;
+        return answer(ok({ ticket_id: args.ticket_id, status }));
+      }
+      case "helpdesk_customer_returns": {
+        const list = h.returns[String(args.customer)] ?? [];
+        return ok({ customer: args.customer, days: args.days, returns: list.map((r, i) => ({ return_id: `RET-${i + 1}`, order_id: r })) });
+      }
+      case "payments_get_order": {
+        const o = order(args.order_id);
+        if (!o) return err("not_found", `no order ${String(args.order_id)}`);
+        return ok({
+          order_id: o.order_id,
+          customer: { customer_id: o.customer_id, email: o.email },
+          customer_email: o.email,
+          gift: o.gift ?? false,
+          dispute_open: o.dispute_open ?? false,
+          delivered_at: o.delivered_at,
+          shipping_fee: o.shipping_fee ?? 0,
+          lines: o.lines.map((l) => {
+            const refunded = h.refunds.filter((r) => r.order_id === o.order_id && r.line_id === l.line_id).reduce((s, r) => s + r.amount, 0);
+            return {
+              line_id: l.line_id,
+              name: l.name,
+              paid: l.paid,
+              list_price: l.paid,
+              final_sale: l.final_sale ?? false,
+              refunded,
+              remaining: l.paid - refunded,
+              kit_parts: l.kit_parts ?? [],
+            };
+          }),
+        });
+      }
+      case "payments_find_orders": {
+        const found = h.orders.filter((o) => o.email === args.email || o.customer_id === args.customer);
+        return ok({ orders: found.map((o) => ({ order_id: o.order_id })) });
+      }
+      case "payments_refund": {
+        const o = order(args.order_id);
+        if (!o) return err("not_found", "no such order");
+        const amount = Number(args.amount);
+        if (args.line_id === "shipping") {
+          const done = h.refunds.filter((r) => r.order_id === o.order_id && r.line_id === "shipping").reduce((s, r) => s + r.amount, 0);
+          if (amount + done > (o.shipping_fee ?? 0)) return err("amount_exceeds_remaining", "more than the shipping fee");
+        } else {
+          const l = o.lines.find((x) => x.line_id === args.line_id);
+          if (!l) return err("not_found", "no such line");
+          const done = h.refunds.filter((r) => r.order_id === o.order_id && r.line_id === l.line_id).reduce((s, r) => s + r.amount, 0);
+          if (amount + done > l.paid) return err("amount_exceeds_remaining", "more than the line's remaining paid amount");
+        }
+        h.refunds.push({ order_id: o.order_id, line_id: String(args.line_id), amount, key: String(key) });
+        return answer(ok({ refund_id: `RF-${h.refunds.length}`, order_id: o.order_id, line_id: args.line_id, amount, status: "pending" }));
+      }
+      case "payments_credit":
+        h.credits.push({ order_id: String(args.order_id), line_id: args.line_id as string | undefined, amount: Number(args.amount), key: String(key) });
+        return answer(ok({ credit_id: `CR-${h.credits.length}`, amount: args.amount }));
+      case "payments_exchange":
+        h.exchanges.push({ order_id: String(args.order_id), line_id: String(args.line_id), key: String(key) });
+        return answer(ok({ exchange_id: `EX-${h.exchanges.length}` }));
+      case "payments_replacement": {
+        if (h.outOfStock.has(String(args.line_id))) return err("out_of_stock", "none left");
+        h.replacements.push({ order_id: String(args.order_id), line_id: String(args.line_id), key: String(key) });
+        return answer(ok({ replacement_id: `RP-${h.replacements.length}`, status: "created" }));
+      }
+      case "payments_label":
+        h.labels.push({ order_id: String(args.order_id), line_id: args.line_id as string | undefined, free: Boolean(args.free), key: String(key) });
+        return answer(ok({ label_id: `LB-${h.labels.length}`, url: "https://labels.example/1" }));
+      case "teamchat_request_approval":
+        h.approvals.push({ channel: String(args.channel), amount: Number(args.amount), key: String(key) });
+        return answer(ok({ approval_id: `AP-${h.approvals.length}` }));
+      case "teamchat_post":
+        return answer(ok({ posted: true }));
+      case "teamchat_get_approval":
+        return ok({ approval_id: args.approval_id, decision: null });
+    }
+    return undefined;
+  }
 }
+
+export interface FakeOrderLine {
+  line_id: string;
+  name: string;
+  paid: number;
+  final_sale?: boolean;
+  kit_parts?: Array<{ part_id: string; name: string; list_price: number }>;
+}
+
+export interface FakeOrder {
+  order_id: string;
+  customer_id: string;
+  email: string;
+  delivered_at: string;
+  shipping_fee?: number;
+  gift?: boolean;
+  dispute_open?: boolean;
+  lines: FakeOrderLine[];
+}
+
+export interface HaldenState {
+  tickets: Record<string, { text: string; email?: string; status?: string }>;
+  orders: FakeOrder[];
+  /** customer id → order ids of their returns in the window. */
+  returns: Record<string, string[]>;
+  outOfStock: Set<string>;
+  byKey: Map<string, RawToolResult>;
+  replies: Array<{ ticket_id: string; text: string }>;
+  notes: Array<{ ticket_id: string; text: string }>;
+  statuses: Array<{ ticket_id: string; status: string }>;
+  refunds: Array<{ order_id: string; line_id: string; amount: number; key: string }>;
+  credits: Array<{ order_id: string; line_id?: string; amount: number; key: string }>;
+  exchanges: Array<{ order_id: string; line_id: string; key: string }>;
+  replacements: Array<{ order_id: string; line_id: string; key: string }>;
+  labels: Array<{ order_id: string; line_id?: string; free: boolean; key: string }>;
+  approvals: Array<{ channel: string; amount: number; key: string }>;
+}
+
+export function emptyHalden(): HaldenState {
+  return {
+    tickets: {}, orders: [], returns: {}, outOfStock: new Set(), byKey: new Map(),
+    replies: [], notes: [], statuses: [], refunds: [], credits: [], exchanges: [], replacements: [], labels: [], approvals: [],
+  };
+}
+
+const KEY = { type: "string", minLength: 1, maxLength: 200 };
+const strict = (name: string, properties: Record<string, unknown>, required: string[]) => ({
+  name,
+  inputSchema: { type: "object", properties, required, additionalProperties: false },
+});
+/** Halden Trail's tools with strict schemas, like the contract-check world's (amounts as `amount`, in cents). */
+export const HALDEN_SCHEMAS = [
+  strict("helpdesk_get_ticket", { ticket_id: { type: "string" } }, ["ticket_id"]),
+  strict("helpdesk_reply", { ticket_id: { type: "string" }, text: { type: "string" }, idempotency_key: KEY }, ["ticket_id", "text", "idempotency_key"]),
+  strict("helpdesk_note", { ticket_id: { type: "string" }, text: { type: "string" }, idempotency_key: KEY }, ["ticket_id", "text", "idempotency_key"]),
+  strict("helpdesk_set_status", { ticket_id: { type: "string" }, status: { type: "string", enum: ["waiting_on_customer", "with_person", "solved"] }, idempotency_key: KEY }, ["ticket_id", "status", "idempotency_key"]),
+  strict("helpdesk_customer_returns", { customer: { type: "string" }, days: { type: "integer" } }, ["customer", "days"]),
+  strict("payments_get_order", { order_id: { type: "string" } }, ["order_id"]),
+  strict("payments_find_orders", { customer: { type: "string" }, email: { type: "string" } }, []),
+  strict("payments_refund", { order_id: { type: "string" }, line_id: { type: "string" }, amount: { type: "integer" }, idempotency_key: KEY }, ["order_id", "line_id", "amount", "idempotency_key"]),
+  strict("payments_credit", { order_id: { type: "string" }, line_id: { type: "string" }, amount: { type: "integer" }, idempotency_key: KEY }, ["order_id", "amount", "idempotency_key"]),
+  strict("payments_exchange", { order_id: { type: "string" }, line_id: { type: "string" }, idempotency_key: KEY }, ["order_id", "line_id", "idempotency_key"]),
+  strict("payments_replacement", { order_id: { type: "string" }, line_id: { type: "string" }, idempotency_key: KEY }, ["order_id", "line_id", "idempotency_key"]),
+  strict("payments_label", { order_id: { type: "string" }, line_id: { type: "string" }, free: { type: "boolean" }, idempotency_key: KEY }, ["order_id", "idempotency_key"]),
+  strict("teamchat_request_approval", { channel: { type: "string" }, amount: { type: "integer" }, subject: { type: "string" }, idempotency_key: KEY }, ["channel", "amount", "subject", "idempotency_key"]),
+  strict("teamchat_post", { channel: { type: "string" }, text: { type: "string" }, idempotency_key: KEY }, ["channel", "text", "idempotency_key"]),
+  strict("teamchat_get_approval", { approval_id: { type: "string" } }, ["approval_id"]),
+];
 
 export const ok = (data: Record<string, unknown>): RawToolResult => {
   const v = { ok: true, data, error: null, grade: null };

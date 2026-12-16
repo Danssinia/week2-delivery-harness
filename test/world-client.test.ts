@@ -56,8 +56,8 @@ group("world client", () => {
     const world = new FakeWorld();
     world.fail503.helpdesk_note = 2;
     const { c, log, calls } = client(world, app);
-    const out = await c.call("helpdesk_note", { ticket_id: "T-1" }, { idempotencyKey: "k-1" });
-    expect(out).toMatchObject({ noted: true });
+    const out = await c.call("helpdesk_note", { ticket_id: "T-1", text: "x" }, { idempotencyKey: "k-1" });
+    expect(out).toMatchObject({ note_id: "N-1" });
     const sent = world.callsTo("helpdesk_note").map((x) => x.args);
     expect(sent).toHaveLength(3);
     expect(new Set(sent.map((a) => JSON.stringify(a))).size).toBe(1);

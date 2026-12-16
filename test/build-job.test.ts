@@ -1,4 +1,5 @@
 import { afterEach, describe as group, expect, it } from "vitest";
+import { stubHandlers } from "./stub-handlers.js";
 import { createBuildJob, RELEASE_NOTES } from "../src/build-job.js";
 import { createDeliver } from "../src/deliver.js";
 import { createFrontDoor } from "../src/front-door.js";
@@ -21,7 +22,7 @@ function start(world = new FakeWorld(), now?: () => number) {
   const log = memoryLogger();
   const buildJob = createBuildJob({ memory, logger: log.logger, connect: world.connect, retryPausesMs: [5, 10], now });
   const orders = createOrderFlow({ memory, logger: log.logger, buildJob, connect: world.connect });
-  const deliver = createDeliver({ memory, logger: log.logger });
+  const deliver = createDeliver({ memory, logger: log.logger, handlers: stubHandlers });
   const loop = new RelayLoop({
     relay,
     logger: log.logger,

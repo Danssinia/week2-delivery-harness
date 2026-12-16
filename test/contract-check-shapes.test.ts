@@ -4,6 +4,7 @@
  * 5. a delivery with payload.repeat_of reuses the original's decision.
  */
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createRefundDesk } from "../src/refund-desk.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -280,12 +281,12 @@ describe("5. payload.repeat_of reuses the original decision", () => {
   });
 });
 
-describe("6. until ticket 13, a ticket is never answered handled", () => {
+describe("6. a world without the refund desk's tools: the ticket is not handled", () => {
   it("deferred, with_person in the summary; missing Halden tools are named", async () => {
     const memory = openMemory(":memory:");
     const log = memoryLogger();
     rememberWorldTools(memory, runKey(undefined, "check-order-1"), ["helpdesk_get_ticket", "payments_get", "payments_issue_credit"]);
-    const deliver = createDeliver({ memory, logger: log.logger });
+    const deliver = createDeliver({ memory, logger: log.logger, handlers: createRefundDesk({ memory, logger: log.logger, reader: { read: async () => { throw new Error("not read"); } }, client: () => undefined }) });
     const r = await deliver({ kind: "ticket.created", payload: { order_id: "CKO-2", ticket_id: "CK-2" }, product_id: "check-order-1", request_id: "CK-2", virtual_now: "2026-01-05T09:03:00Z" }, {});
     expect(r).toMatchObject({ status: "deferred" });
     expect(String(r.summary)).toMatch(/CK-2 not decided.*with_person.*payments_get_order/);

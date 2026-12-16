@@ -30,6 +30,8 @@
  *   D19 R3's fallback refunds "the item in full": no R7 deduction and no label fee.
  *   D20 a gift's store credit follows the same windows as R1/R2 (credit to day 60, then none).
  *   D21 if the R6 cap leaves nothing to pay, decline citing R6.
+ *   D23 on Halden Trail's error (wrong item, damaged, defective) the condition does not matter: a
+ *       used wrong item is still returned like an unused one (R3 says "worn or not" for defects).
  *
  * Version 2 (Rosa's change order): "Orders delivered from November 15 to December 31 get 45 days
  * for a full refund; other orders keep 30. Store credit for late returns gets a 10% bonus on the
@@ -123,6 +125,7 @@ export const POLICY_DEFAULTS: Readonly<Record<string, string>> = Object.freeze({
   D20: "A gift's store credit follows the R1/R2 windows: credit up to day 60, then no return.",
   D21: "If the R6 cap leaves nothing to pay, decline citing R6.",
   D4: "Version 2's holiday dates (Nov 15 to Dec 31) include both ends, in any year.",
+  D23: "On Halden Trail's error (wrong item, damaged, defective) the item's condition does not matter.",
   D22: "Version 2: late = after the order's refund window (30 or 45); the 10% bonus is added per line after the R6 cap, half up, on items only; R10 checks the credit with its bonus.",
 });
 
@@ -457,8 +460,9 @@ export function decide(input: PolicyInput): Decision {
     return noMoney("hand_to_person", day, ["R4"], ["D18"], "The return mixes final-sale and other items; a person decides.");
   }
 
-  // R1 / R2 cover unused items only.
-  if (!reader.unused) {
+  // R1 / R2 cover unused items only. On Halden Trail's error (a wrong item) the condition does not
+  // matter: the customer did nothing wrong (D23, like R3's "worn or not").
+  if (!reader.unused && !haldenError) {
     return noMoney("decline", day, ["R1", "R2"], ["D15"], "Only unused items in original condition can be returned (R1, R2).");
   }
 

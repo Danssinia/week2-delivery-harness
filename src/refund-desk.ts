@@ -1,0 +1,467 @@
+/**
+ * The refund desk (spec, Modules 8): what `deliver` does with a `ticket.created` delivery, through
+ * the app-token world client only.
+ *
+ *   helpdesk_get_ticket (top-level text) → ticket reader → payments_get_order (R9 from the text and
+ *   the email; the payload's order_id is only a cross-check) → helpdesk_customer_returns (90 days)
+ *   → returns policy (the live version) → act in the world → answer with a summary.
+ *
+ * - Customer text is data. Facts come from the reader; gift, dispute, final sale, the delivery
+ *   date and what was already refunded come from payments_get_order; the returns count from
+ *   helpdesk_customer_returns. Never from the text.
+ * - The order lines are matched in plain code against the customer's original text
+ *   (src/line-match.ts), not only the model's item names.
+ * - Reader → policy: `wrong_size` is `changed_mind`. A missing reason (`unclear`, like E2) is
+ *   `changed_mind` only when the text has no complaint word; with one, the reader already asked
+ *   the model, so the ticket goes to a person: the $8 label fee is never charged on a guess.
+ *   `other` goes to a person. On Halden Trail's error the condition does not matter; otherwise an
+ *   unclear condition goes to a person.
+ * - Every call that changes something carries `idempotencyKey(run, ticket, line, action)` (money)
+ *   or `idempotencyKey(run, ticket, "ticket", action)` (reply, note, status), never request_id, so
+ *   a re-sent ticket moves no money twice.
+ * - The decision is stored per ticket (and per ticket and line), with amounts, rules and version.
+ *   The same ticket with the same text reuses it and repeats the same calls with the same keys.
+ * - Anything the desk cannot settle safely (an order shape it does not understand, a tool it
+ *   lacks, a failed call) ends with an internal note and `with_person`. No money moves on a guess.
+ * - Replies (Ivy): plain and short, name the rule, sign "Halden Trail Support".
+ */
+import { createHash } from "node:crypto";
+import type { Delivery, DeliveryHandlers, DeliveryTools, HandlerResult } from "./deliver.js";
+import { ArgsMismatch, fitArgs, readOrder, readOrderIds, readReturnsCount, readTicket, type OrderView, type TicketView } from "./halden-shapes.js";
+import { matchLines } from "./line-match.js";
+import { liveVersion } from "./live-version.js";
+import type { Logger } from "./log.js";
+import type { Memory } from "./memory.js";
+import {
+  decide,
+  policySettings,
+  type Decision,
+  type LineAmount,
+  type Money,
+  type PolicyInput,
+  type PolicyVersion,
+  type ReturnReason,
+  type ReturnedItem,
+  type RuleId,
+} from "./returns-policy.js";
+import { idempotencyKey, runKey } from "./run-scope.js";
+import { normalizeText, type ReaderResult, type ReadRequest, type TicketFacts } from "./ticket-reader.js";
+import { WorldError, type CallOptions, type WorldClient } from "./world-client.js";
+import { HALDEN_TICKET_TOOLS, missingTools, worldTools } from "./world-tools.js";
+
+export const SIGNATURE = "Halden Trail Support";
+/** Guide: "the approval channel is refund-approvals (without the #)". */
+export const APPROVAL_CHANNEL = "refund-approvals";
+/** R11's window, counted back from virtual_now (D6). */
+const RETURNS_DAYS = 90;
+
+export interface RefundDeskOptions {
+  memory: Memory;
+  logger: Logger;
+  reader: { read(req: ReadRequest): Promise<ReaderResult> };
+  /** The app-token world client for this delivery's run and product, if the order gave one. */
+  client(d: Delivery): WorldClient | undefined;
+}
+
+/** What is stored per ticket (and per line): the decision and what was done. */
+export interface TicketDecisionRecord {
+  run_id: string | null;
+  ticket_id: string;
+  order_id: string | null;
+  request_id: string;
+  served_by_version: string;
+  policy_version: PolicyVersion;
+  /** The policy's decision, or null when the ticket went to a person before the policy. */
+  decision: Decision | null;
+  /** Why it went to a person, when it did before the policy. */
+  person_reason?: string;
+  items: ReturnedItem[];
+  outcome?: string;
+  status?: "solved" | "waiting_on_customer" | "with_person";
+  decided_at: string;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reader facts → policy facts
+
+/** Words that say something is wrong with the item: a missing reason is then not "changed mind". */
+const COMPLAINT = /\b(broke|broken|break|breaks|crack|cracked|damag\w*|defect\w*|fault\w*|leak\w*|torn|tear|tears|ripped|rip|hole|holes|stain\w*|wrong|missing|not working|doesn'?t work|does not work|stopped working|problem|issue|faulty|malfunction\w*|dent\w*|scratch\w*|smell\w*|burn\w*|fell apart|falling apart|poor quality|unsafe|dangerous|complain\w*|disappoint\w*|faded|peel\w*)\b/i;
+
+export function hasComplaint(text: string): boolean {
+  return COMPLAINT.test(normalizeText(text));
+}
+
+type Mapped = { ok: true; reason: ReturnReason; unused: boolean; notes: string[] } | { ok: false; why: string };
+
+/** The reader's reason and condition in the policy's terms. */
+export function mapReading(facts: TicketFacts, text: string): Mapped {
+  const notes: string[] = [];
+  let reason: ReturnReason;
+  switch (facts.reason) {
+    case "changed_mind":
+      reason = "changed_mind";
+      break;
+    case "wrong_size":
+      reason = "changed_mind";
+      notes.push("wrong size counts as changed mind (not Halden Trail's error)");
+      break;
+    case "wrong_item":
+    case "damaged_on_arrival":
+    case "defective":
+      reason = facts.reason;
+      break;
+    case "unclear":
+      if (hasComplaint(text)) return { ok: false, why: "no clear reason, and the message describes a problem with the item" };
+      reason = "changed_mind";
+      notes.push("no reason given and no complaint: changed mind");
+      break;
+    default:
+      return { ok: false, why: `the reason is "${facts.reason}", which the policy does not name` };
+  }
+  const haldenError = reason !== "changed_mind";
+  let unused: boolean;
+  if (haldenError) unused = true; // condition does not matter (R3 "worn or not", D23)
+  else if (facts.condition === "unused") unused = true;
+  else if (facts.condition === "used") unused = false;
+  else return { ok: false, why: "the message does not say whether the item is unused" };
+  return { ok: true, reason, unused, notes };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Replies
+
+const dollars = (c: number) => `$${(c / 100).toFixed(2)}`;
+
+function ruleText(rule: RuleId, d: Decision): string {
+  const s = policySettings(d.policy_version);
+  switch (rule) {
+    case "R1": return `R1: unused items returned within ${d.rules.includes("CO") ? s.holidayWindow?.refundWindowDays ?? s.refundWindowDays : s.refundWindowDays} days get a full refund`;
+    case "R2": return `R2: unused items returned on day ${s.refundWindowDays + 1} to ${s.lateWindowDays} get store credit or an exchange, not a refund`;
+    case "R3": return `R3: a defect within ${s.defectCoverYears} year gets a replacement first, or a full refund if none is left`;
+    case "R4": return "R4: final-sale items cannot be returned unless defective";
+    case "R5": return d.label === "free" ? "R5: as this was our error, the return label is free" + (d.kind === "replacement" ? "" : " and the original shipping fee is refunded") : `R5: the shipping fee is not refunded and a ${dollars(s.labelFeeCents)} label fee is deducted`;
+    case "R6": return "R6: a refund never exceeds what was paid, less anything already refunded";
+    case "R7": return `R7: an item returned without all its parts has ${s.missingPartsPct}% deducted`;
+    case "R8": return "R8: a gift is returned for store credit only";
+    case "R9": return "R9: a return needs the order number or the email on the order";
+    case "R10": return `R10: amounts above ${dollars(s.approvalLimitCents)} need a manager's approval`;
+    case "R11": return "R11: a member of our team handles this case";
+    case "R12": return "R12: a kit part is refunded at its share of the kit price";
+    case "CO": return "our holiday returns policy applies";
+  }
+}
+
+function itemName(order: OrderView | null, l: { line_id: string; part_id?: string }): string {
+  const line = order?.lines.find((x) => x.line_id === l.line_id);
+  if (!line) return "your item";
+  const part = l.part_id ? line.kit_parts?.find((p) => p.part_id === l.part_id) : undefined;
+  const name = line.name || "your item";
+  return part ? `the ${part.name} from the ${name}` : `the ${name}`;
+}
+
+function names(order: OrderView | null, lines: Array<{ line_id: string; part_id?: string }>): string {
+  const all = lines.map((l) => itemName(order, l));
+  return all.length <= 1 ? (all[0] ?? "your item") : `${all.slice(0, -1).join(", ")} and ${all[all.length - 1]}`;
+}
+
+export function replyText(opening: string, d: Decision | null, rules: RuleId[] = d?.rules ?? []): string {
+  const shown = d ? rules.filter((r) => r !== "R10" && r !== "R11").map((r) => ruleText(r, d)) : [];
+  return [`Hi,`, "", opening, ...(shown.length ? ["", `Our returns policy: ${shown.join("; ")}.`] : []), "", SIGNATURE].join("\n");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The desk
+
+class ToPerson extends Error {}
+
+const sameOrderId = (a: string, b: string) => a.replace(/[^a-z0-9]/gi, "").toLowerCase() === b.replace(/[^a-z0-9]/gi, "").toLowerCase();
+const NOT_FOUND = /not_found|unknown_order|no_such|order_not_found|unknown/;
+
+export function createRefundDesk(opts: RefundDeskOptions): DeliveryHandlers {
+  const { memory, logger } = opts;
+
+  /** D5: the policy version by when the ticket opened (its virtual_now) against when version 2 went live. */
+  function policyVersion(d: Delivery): PolicyVersion {
+    const lv = liveVersion(memory, runKey(d.run_id, d.product_id));
+    if (lv.policy === 2 && lv.sinceVirtual) {
+      const opened = Date.parse(d.virtual_now);
+      const since = Date.parse(lv.sinceVirtual);
+      if (Number.isFinite(opened) && Number.isFinite(since) && opened < since) return 1;
+    }
+    return lv.policy;
+  }
+
+  async function ticketCreated(d: Delivery, t: DeliveryTools): Promise<HandlerResult> {
+    const ticketId = typeof d.payload.ticket_id === "string" ? d.payload.ticket_id : "";
+    const payloadOrder = typeof d.payload.order_id === "string" && d.payload.order_id !== "" ? d.payload.order_id : undefined;
+    if (!ticketId) return { status: "rejected", summary: "ticket.created without a ticket_id; no action taken." };
+
+    const missing = missingTools(worldTools(memory, runKey(d.run_id, d.product_id)), HALDEN_TICKET_TOOLS);
+    if (missing.length) {
+      logger.event("tools_missing", { product_id: d.product_id, request_id: d.request_id, missing });
+      return { status: "deferred", summary: `Ticket ${ticketId} not decided (with_person): the world lacks tools the refund desk needs (${missing.join(", ")}); no money moved, a person must take it.` };
+    }
+    const client = opts.client(d);
+    if (!client) {
+      logger.event("refund_desk_no_client", { product_id: d.product_id, run_id: d.run_id ?? null, request_id: d.request_id });
+      return { status: "deferred", summary: `Ticket ${ticketId} not decided: no app token for product ${d.product_id} in this run; no money moved, a person must take it.` };
+    }
+
+    const ctx = { run: d.run_id, ticketId, request_id: d.request_id };
+    const done: string[] = [];
+
+    /** One world call: arguments fitted to the tool's schema, recorded in the delivery log. */
+    async function call(tool: string, args: Record<string, unknown>, key?: string, optional: string[] = []): Promise<Record<string, unknown>> {
+      const schema = (await client!.listTools().catch(() => [])).find((x) => x.name === tool);
+      const sent = fitArgs(schema, args, optional);
+      const o: CallOptions = key ? { idempotencyKey: key } : {};
+      try {
+        const r = await client!.call(tool, sent, o);
+        t.recordWorldCall({ tool, args: key ? { ...sent, idempotency_key: key } : sent, outcome: "ok" });
+        return r;
+      } catch (err) {
+        t.recordWorldCall({ tool, args: key ? { ...sent, idempotency_key: key } : sent, outcome: err instanceof WorldError ? `error:${err.code}` : `failed:${String(err).slice(0, 200)}` });
+        throw err;
+      }
+    }
+    const ticketKey = (action: string) => idempotencyKey(d.run_id, ticketId, "ticket", action);
+    const lineKey = (l: { line_id: string; part_id?: string }, action: string) => idempotencyKey(d.run_id, ticketId, l.part_id ? `${l.line_id}/${l.part_id}` : l.line_id, action);
+
+    const reply = async (kind: string, text: string) => {
+      await call("helpdesk_reply", { ticket_id: ticketId, text }, ticketKey(`reply-${kind}`));
+      done.push("replied");
+    };
+    const setStatus = async (status: "solved" | "waiting_on_customer" | "with_person") => {
+      await call("helpdesk_set_status", { ticket_id: ticketId, status }, ticketKey(`status-${status}`));
+      done.push(status);
+    };
+    const note = async (topic: string, text: string) => {
+      await call("helpdesk_note", { ticket_id: ticketId, text }, ticketKey(`note-${topic}`));
+      done.push("noted");
+    };
+
+    let record: TicketDecisionRecord | undefined;
+    const store = (r: TicketDecisionRecord, decisionKey: string) => {
+      memory.put("ticket_decision", decisionKey, r);
+      for (const it of r.items) {
+        const amount = r.decision?.lines.find((l) => l.line_id === it.line_id && l.part_id === it.part_id);
+        memory.put("line_decision", runKey(d.run_id, `${ticketId}:${it.part_id ? `${it.line_id}/${it.part_id}` : it.line_id}`), {
+          ticket_id: ticketId,
+          line_id: it.line_id,
+          part_id: it.part_id ?? null,
+          kind: r.decision?.kind ?? "hand_to_person",
+          amount_cents: amount?.amount_cents ?? 0,
+          rules: r.decision?.rules ?? [],
+          policy_version: r.policy_version,
+          served_by_version: r.served_by_version,
+        });
+      }
+    };
+
+    /** Internal note + with_person. Used for anything the desk cannot settle safely. */
+    async function toPerson(why: string, extra = ""): Promise<HandlerResult> {
+      logger.event("refund_desk_to_person", { ...ctx, why });
+      await note("person", `Needs a person: ${why}.${extra ? ` ${extra}` : ""} No money was moved by the refund desk.`);
+      await setStatus("with_person");
+      return { status: "handled", summary: `Ticket ${ticketId}: handed to a person (with_person): ${why}. ${done.join(", ")}.` };
+    }
+
+    try {
+      // 1. The ticket: always the top-level text.
+      const ticket: TicketView = readTicket(await call("helpdesk_get_ticket", { ticket_id: ticketId }), ticketId);
+      if (ticket.text.trim() === "") return await toPerson("the ticket has no customer text");
+
+      const decisionKey = runKey(d.run_id, `${ticketId}:${createHash("sha256").update(normalizeText(ticket.text)).digest("hex").slice(0, 16)}`);
+      const stored = memory.get<TicketDecisionRecord>("ticket_decision", decisionKey);
+
+      let order: OrderView | null = null;
+      let decision: Decision;
+      let notes: string[] = [];
+      let instructions = false;
+
+      if (stored?.decision) {
+        // Same ticket, same text: the same decision, the same calls with the same keys.
+        logger.event("refund_desk_decision_reused", { ...ctx, decided_by: stored.request_id });
+        decision = stored.decision;
+        record = { ...stored };
+        if (stored.order_id) order = await getOrder(stored.order_id);
+      } else {
+        // 2. Read it.
+        const reading = await opts.reader.read({ ticketId, orderId: payloadOrder, text: ticket.text, deadlineWallMs: d.deadlineWallMs });
+        if (reading.outcome !== "facts") return await toPerson(`the ticket reader could not read the message (${reading.reason})`, reading.detail.slice(0, 300));
+        const facts = reading.facts;
+        instructions = facts.contains_instructions;
+        if (instructions) logger.event("refund_desk_instructions_ignored", { ...ctx, note: "the customer text holds instructions; treated as data, the policy decides" });
+        if (!facts.clear) return await toPerson(`the message is unclear${facts.unclear_why ? `: ${facts.unclear_why}` : ""}`);
+
+        // 3. The order, and R9 from the text and the email.
+        const found = await findOrder(facts, ticket);
+        order = found.order;
+        notes = found.notes;
+        const version = policyVersion(d);
+        const base: Omit<PolicyInput, "reader"> = {
+          order,
+          identification: found.identification,
+          earlier_returns_90d: 0,
+          virtual_now: d.virtual_now,
+          settings: policySettings(version),
+        };
+        const flags = { injury_or_safety: facts.injury_or_safety, legal_threat: facts.legal_threat };
+
+        let items: ReturnedItem[] = [];
+        if (flags.injury_or_safety || flags.legal_threat || !order || !(found.identification.order_number || found.identification.matching_email)) {
+          // R11 (injury, legal) and R9 come before anything about the items.
+          decision = decide({ ...base, reader: { items: [], reason: "changed_mind", unused: true, ...flags } });
+        } else {
+          const mapped = mapReading(facts, ticket.text);
+          if (!mapped.ok) return await toPerson(mapped.why);
+          notes.push(...mapped.notes);
+          const match = matchLines(ticket.text, order.lines, facts.items.flatMap((i) => [i.name, i.part ?? ""]));
+          if (!match.ok) return await toPerson(match.why);
+          if (match.how !== "text") notes.push(`items matched by ${match.how}`);
+          items = match.items.map((i) => (facts.parts_missing ? { ...i, missing_parts: true } : i));
+
+          // 4. R11's count: this customer's returns in the last 90 days (earlier ones only, D3).
+          const customer = order.customer_id ?? order.customer_email;
+          if (!customer) return await toPerson("the order names no customer, so the returns count (R11) is unknown");
+          const returns = readReturnsCount(await call("helpdesk_customer_returns", { customer, days: RETURNS_DAYS }), ticketId, order.order_id);
+          if (returns === undefined) return await toPerson("the customer's returns count could not be read (R11)");
+
+          decision = decide({ ...base, earlier_returns_90d: returns, reader: { items, reason: mapped.reason, unused: mapped.unused, ...flags } });
+        }
+        record = {
+          run_id: d.run_id ?? null,
+          ticket_id: ticketId,
+          order_id: order?.order_id ?? null,
+          request_id: d.request_id,
+          served_by_version: d.served_by_version,
+          policy_version: version,
+          decision,
+          items,
+          decided_at: new Date().toISOString(),
+        };
+        store(record, decisionKey);
+        logger.event("refund_desk_decision", { ...ctx, order_id: record.order_id, kind: decision.kind, total_cents: decision.total_cents, lines: decision.lines, rules: decision.rules, defaults: decision.defaults, policy_version: version, notes, instructions_ignored: instructions });
+      }
+
+      // 5. Act.
+      const outcome = await act(decision, order);
+      record = { ...record!, outcome: outcome.summary, status: outcome.worldStatus };
+      store(record, decisionKey);
+      const extra = [
+        `policy v${decision.policy_version} (${decision.rules.join(", ") || "no rule"})`,
+        ...(instructions ? ["instructions in the customer text were ignored"] : []),
+        ...notes,
+      ];
+      return { status: "handled", summary: `Ticket ${ticketId}${order ? ` (order ${order.order_id})` : ""}: ${outcome.summary}; ${extra.join("; ")}. Done: ${done.join(", ")}.` };
+    } catch (err) {
+      const why = err instanceof ToPerson ? err.message : err instanceof ArgsMismatch ? `a world tool does not take the arguments we have (${err.message})` : `a world call failed (${String(err).slice(0, 200)})`;
+      logger.event("refund_desk_failed", { ...ctx, error: String(err).slice(0, 500), done });
+      try {
+        return await toPerson(why, done.length ? `Already done: ${done.join(", ")}.` : "");
+      } catch (err2) {
+        logger.event("refund_desk_to_person_failed", { ...ctx, error: String(err2).slice(0, 500) });
+        return { status: "deferred", summary: `Ticket ${ticketId} not finished: ${why}; handing it to a person also failed. Done so far: ${done.join(", ") || "nothing"}.` };
+      }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Helpers that use this delivery's calls
+
+    async function getOrder(orderId: string): Promise<OrderView | null> {
+      let data: Record<string, unknown>;
+      try {
+        data = await call("payments_get_order", { order_id: orderId });
+      } catch (err) {
+        if (err instanceof WorldError && NOT_FOUND.test(err.code)) return null;
+        throw err;
+      }
+      const read = readOrder(data, orderId);
+      if (!read.ok) {
+        logger.event("order_shape_not_understood", { ...ctx, order_id: orderId, problems: read.problems });
+        throw new ToPerson(`the order ${orderId} could not be read (${read.problems.slice(0, 3).join("; ")})`);
+      }
+      return read.value;
+    }
+
+    /**
+     * The order the ticket is about, and R9: an order number in the text that matches it, or an
+     * email (in the text, or the ticket's sender) that matches the order's email. The payload's
+     * order_id is a cross-check and a way to look the order up, never identification by itself.
+     */
+    async function findOrder(facts: TicketFacts, ticket: TicketView) {
+      const notes: string[] = [];
+      const textNumber = facts.order_number?.replace(/^#/, "").trim() || undefined;
+      let order: OrderView | null = null;
+      if (textNumber) order = await getOrder(textNumber);
+      if (textNumber && payloadOrder && !sameOrderId(textNumber, payloadOrder)) {
+        logger.event("order_crosscheck_mismatch", { ...ctx, text_order: textNumber, payload_order: payloadOrder, found: Boolean(order) });
+        notes.push(`the text names order ${textNumber}, the delivery ${payloadOrder}`);
+      }
+      if (!order && payloadOrder) order = await getOrder(payloadOrder);
+      const emails = [facts.email, ticket.requester_email].filter((e): e is string => Boolean(e)).map((e) => e.toLowerCase());
+      if (!order && !payloadOrder && facts.email) {
+        const ids = readOrderIds(await call("payments_find_orders", { email: facts.email }));
+        if (ids.length === 1) order = await getOrder(ids[0]!);
+        else if (ids.length > 1) throw new ToPerson(`the email matches ${ids.length} orders`);
+      }
+      const identification = {
+        order_number: Boolean(order && textNumber && sameOrderId(textNumber, order.order_id)),
+        matching_email: Boolean(order?.customer_email && emails.includes(order.customer_email.toLowerCase())),
+      };
+      return { order, identification, notes };
+    }
+
+    async function payRefund(lines: LineAmount[], shippingCents: number, orderId: string) {
+      for (const l of lines) {
+        if (l.amount_cents <= 0) continue;
+        await call("payments_refund", { order_id: orderId, line_id: l.line_id, amount_cents: l.amount_cents, part_id: l.part_id }, lineKey(l, "refund"), ["part_id"]);
+        done.push(`refunded ${l.amount_cents} on ${l.part_id ? `${l.line_id}/${l.part_id}` : l.line_id}`);
+      }
+      if (shippingCents > 0) {
+        // D17: the original shipping fee, refunded once per return as its own amount.
+        await call("payments_refund", { order_id: orderId, line_id: "shipping", amount_cents: shippingCents }, lineKey({ line_id: "shipping" }, "refund"));
+        done.push(`refunded shipping ${shippingCents}`);
+      }
+    }
+
+    async function act(dec: Decision, order: OrderView | null): Promise<{ summary: string; worldStatus: TicketDecisionRecord["status"] }> {
+      const money = (m: Money) => `${dollars(m.total_cents)} (${m.lines.map((l) => `${l.part_id ? `${l.line_id}/${l.part_id}` : l.line_id} ${l.amount_cents}`).join(", ")}${m.shipping_refund_cents ? `, shipping ${m.shipping_refund_cents}` : ""})`;
+      if (dec.approval_needed) {
+        // Ticket 15 sends the approval request; until then no money moves and a person takes it.
+        await note("approval", `Policy decision: ${dec.kind} of ${money(dec)} needs approval in #${APPROVAL_CHANNEL} (R10). ${dec.reason}`);
+        await setStatus("with_person");
+        return { summary: `${dec.kind} of ${money(dec)} needs approval (R10); handed to a person, no money moved`, worldStatus: "with_person" };
+      }
+      switch (dec.kind) {
+        case "refund": {
+          await payRefund(dec.lines, dec.shipping_refund_cents, order!.order_id);
+          await reply("refund", replyText(`We have refunded ${dollars(dec.total_cents)} for ${names(order, dec.lines)} to your original payment method.`, dec));
+          await setStatus("solved");
+          return { summary: `refunded ${money(dec)}; replied; solved`, worldStatus: "solved" };
+        }
+        case "hand_to_person": {
+          await note("person", `Needs a person: ${dec.reason} No refund decision was made.`);
+          await setStatus("with_person");
+          return { summary: `handed to a person: ${dec.reason}`, worldStatus: "with_person" };
+        }
+        default: {
+          // Ticket 14 carries out the other outcomes. Until then a person takes them, no money moves.
+          await note("person", `Policy decision: ${dec.kind}. ${dec.reason} The refund desk does not carry this out yet.`);
+          await setStatus("with_person");
+          return { summary: `decision ${dec.kind} handed to a person (not carried out yet)`, worldStatus: "with_person" };
+        }
+      }
+    }
+  }
+
+  return {
+    ticketCreated,
+    // DEFAULT (spec, Refund desk): Halden Trail names no scheduled job; answer handled, log it,
+    // take no action.
+    async schedule(name, d) {
+      logger.event("schedule_noted", { run_id: d.run_id ?? null, request_id: d.request_id, name, virtual_now: d.virtual_now });
+      return { status: "handled", summary: `Scheduled job "${name}" noted; no action taken.` };
+    },
+  };
+}

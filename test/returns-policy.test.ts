@@ -271,7 +271,8 @@ describe("R3 against R4 and the year", () => {
     const order = oneLine(2000, "2025-12-14");
     expect(decide(input(order, { reason: "defective", unused: false })).kind).toBe("replacement");
     const dayAfter = decide(input(order, { reason: "defective", unused: false }, POLICY_V1, "2026-12-15T08:00:00-05:00"));
-    expect(dayAfter).toMatchObject({ kind: "decline", rules: ["R1", "R2"] });
+    // Past R3's year, a defect falls to the windows: day 366 is after day 60 (R2; condition does not matter, D23).
+    expect(dayAfter).toMatchObject({ kind: "decline", rules: ["R2"] });
   });
 
   it("R3's fallback refund above the limit needs approval (R10)", () => {

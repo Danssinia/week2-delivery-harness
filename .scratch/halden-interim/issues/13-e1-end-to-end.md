@@ -6,12 +6,12 @@
 
 **Blocked by:** 04, 06, 08, 12
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] E1 through the fake relay and fake world: exactly one refund of 17200 on the right line, a reply naming R1 and R5, status solved, answer `handled`.
-- [ ] Every mutating call's idempotency key is built from ticket + line + kind of action, never from `request_id`.
-- [ ] The decision (amounts, rules, version) is stored per ticket and line.
-- [ ] The delivery log shows the world calls in order.
+- [x] E1 through the fake relay and fake world: exactly one refund of 17200 on the right line, a reply naming R1 and R5, status solved, answer `handled`.
+- [x] Every mutating call's idempotency key is built from ticket + line + kind of action, never from `request_id`.
+- [x] The decision (amounts, rules, version) is stored per ticket and line.
+- [x] The delivery log shows the world calls in order.
 
 **How to test:** Seam 1 (front door with fake world and stub reader). Then by hand against the practice copy with an E1-like ticket, using the factory token, followed by `practice_reset`.
 
@@ -22,3 +22,7 @@ From ticket 12 (reader → policy mapping to settle here): reader `reason` `wron
 From the factory-contract-check run (2026-12-16): the real `ticket.created` payload is only `{order_id, ticket_id}` (a re-send adds `repeat_of`); there is no `text`, so the refund desk must read it with `helpdesk_get_ticket`. World replies are unwrapped by the world client (`{ok, data, error, grade}`). Tool names differ between worlds: check `missingTools(worldTools(memory, product_id), HALDEN_TICKET_TOOLS)` (src/world-tools.ts) and hand the ticket to a person if one is missing. `payload.repeat_of` is already handled in `deliver` (the original decision is reused). Until this ticket, the stub answers `deferred` (never `handled`).
 
 Run scope (2026-12-16, second contract-check run reused order_id and request ids): every stored decision, approval, pending item and idempotency key must be scoped to the run. Use `runKey(d.run_id, …)` for memory keys and `idempotencyKey(d.run_id, ticket_id, line_id, action)` for world calls (src/run-scope.ts). `Delivery.run_id` comes from the inbox item. The ticket reader's cache stays global (facts only).
+
+Done (2026-12-16): `src/refund-desk.ts` (the flow), `src/halden-shapes.ts` (reads the ticket, order and returns replies; fits our argument names to each tool's inputSchema, refusing rather than guessing), `src/line-match.ts` (order lines and kit parts matched from the customer's original text; the model's item names only as a second try). `deliver` no longer has a placeholder: `handlers` is required and `main.ts` passes the refund desk with the app-token client and the ticket reader (`orderId` = payload order_id). Tests: `test/refund-desk.test.ts` (fake world with Halden tools, strict schemas, real envelope). The by-hand practice-copy run is still to do.
+
+DEFAULTs added: `wrong_size` → changed mind; reason `unclear` → changed mind only without a complaint word, else a person; reason `other` → a person; unclear condition on a changed mind → a person; on Halden Trail's error the condition does not matter (policy D23, a used wrong item is no longer declined). The decision is reused for the same ticket + same text (new request_id, no repeat_of) and the same calls repeat with the same keys. A shipping refund (D17) is its own `payments_refund` with `line_id: "shipping"` (unconfirmed shape; a refusal goes to a person). Any failure or an order shape we cannot read → internal note + `with_person`, answered `handled`. Until ticket 15, a decision that needs approval → note + `with_person`, no money. Until ticket 14, outcomes other than refund and hand-to-person → note + `with_person`.

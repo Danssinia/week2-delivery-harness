@@ -10,6 +10,10 @@ import { createFrontDoor } from "./front-door.js";
 import { fileLogger } from "./log.js";
 import { openMemory } from "./memory.js";
 import { createOrderFlow } from "./order-flow.js";
+import { readerSettings } from "./config.js";
+import { readerModelsFrom } from "./reader-models.js";
+import { createRefundDesk } from "./refund-desk.js";
+import { createTicketReader } from "./ticket-reader.js";
 import { connectWorld } from "./world-client.js";
 import { connectRelay, ReconnectingRelay } from "./relay.js";
 import { createItemHandler, RelayLoop, rememberReplies } from "./relay-loop.js";
@@ -32,7 +36,19 @@ async function main() {
   const discover = createDiscovery({ memory, logger, conversationsDir: config.conversationsDir });
   const buildJob = createBuildJob({ memory, logger, connect: connectWorld, discover });
   const orders = createOrderFlow({ memory, logger, buildJob, connect: connectWorld });
-  const deliver = createDeliver({ memory, logger });
+  const rs = readerSettings();
+  const reader = createTicketReader({
+    models: readerModelsFrom(rs),
+    memory,
+    logger,
+    budgetMs: rs.budgetMs,
+    attemptTimeoutMs: rs.attemptTimeoutMs,
+    nvidiaBudgetMs: rs.nvidiaBudgetMs,
+    nvidiaAttemptTimeoutMs: rs.nvidiaAttemptTimeoutMs,
+  });
+  // The refund desk gets the app-token client for the delivery's run and product, never the factory one.
+  const handlers = createRefundDesk({ memory, logger, reader, client: (d) => orders.appClient(d.product_id, d.run_id) });
+  const deliver = createDeliver({ memory, logger, handlers });
   const relay = new ReconnectingRelay(
     () => connectRelay(config.relayUrl, config.relayKey),
     (event, detail) => logger.event(event, { url: config.relayUrl.href, ...detail }),
