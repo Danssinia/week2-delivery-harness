@@ -13,7 +13,9 @@
  *   same idempotency key). Sam: "the help desk sometimes returns 503, so retry."
  * - Every reply is unwrapped here, in one place (`parse`): the world answers
  *   `{ok, data, error, grade}` (seen in the factory-contract-check run, 2026-12-16). `ok: false` is
- *   a WorldError with the error's code and message; otherwise the caller gets `data`.
+ *   a WorldError with the error's code and message; otherwise the caller gets `data`. App services
+ *   wrap `data` once more as `{status, replayed, response, tool}` (Halden run 1): the caller gets
+ *   `response`; `status: "unavailable"` is a retryable 503; any other non-"ok" status an error.
  * - Every call is logged (tool, outcome, time), never the token, and every raw reply goes to
  *   `world-replies.jsonl` with secrets masked, so we can always see what came back.
  */
@@ -146,10 +148,41 @@ export function parse(tool: string, r: RawToolResult): Record<string, unknown> {
       throw new WorldError(tool, code, message, raw);
     }
     const data = raw.data;
+    if (isServiceReply(data)) return unwrapService(tool, data);
     if (isObj(data)) return data;
     return data === undefined || data === null ? {} : { value: data };
   }
   return parseLegacy(tool, r, raw, text);
+}
+
+/**
+ * The app services' own wrapper inside `data` (seen in Halden run 1, 2026-12-16, on every help
+ * desk, payments, team chat and policy tool): `{status, replayed, response, tool}`. Factory tools
+ * (view, ask_person, mark_build_complete, report_change_live) answer without it.
+ */
+function isServiceReply(v: unknown): v is { status: string; replayed?: unknown; response?: unknown; tool?: unknown } {
+  return isObj(v) && typeof v.status === "string" && "response" in v && ("replayed" in v || "tool" in v);
+}
+
+/**
+ * `status: "ok"` → `response`. An outage comes inside an `ok: true` envelope as
+ * `{status: "unavailable", response: {error: "service_unavailable", status: 503}}`: a retryable
+ * WorldError `service_unavailable`. Any other status is a WorldError with the response's error.
+ */
+function unwrapService(tool: string, data: { status: string; response?: unknown }): Record<string, unknown> {
+  const resp = data.response;
+  const r = isObj(resp) ? resp : {};
+  const outage =
+    data.status === "unavailable" || r.status === 503 || r.error === "service_unavailable" || (isObj(r.error) && r.error.code === "service_unavailable");
+  if (outage) throw new WorldError(tool, "service_unavailable", `${tool} is unavailable (503)`, data);
+  if (data.status !== "ok") {
+    const e = r.error;
+    const code = (typeof e === "string" && e) || (isObj(e) && typeof e.code === "string" && e.code) || data.status;
+    const message = (typeof r.message === "string" && r.message) || (isObj(e) && typeof e.message === "string" && e.message) || JSON.stringify(resp ?? data);
+    throw new WorldError(tool, code, message, data);
+  }
+  if (isObj(resp)) return resp;
+  return resp === undefined || resp === null ? {} : { value: resp };
 }
 
 function parseLegacy(tool: string, r: RawToolResult, raw: unknown, text: string | undefined): Record<string, unknown> {

@@ -68,7 +68,7 @@ group("build job", () => {
 
     expect(h.world.calls.map((c) => c.tool)).toEqual(["view", "policy_list", "policy_read", "mark_build_complete"]);
     expect(new Set(h.world.calls.map((c) => c.role))).toEqual(new Set(["factory"]));
-    expect(h.world.callsTo("policy_read")[0]!.args).toEqual({ policy_id: "returns" });
+    expect(h.world.callsTo("policy_read")[0]!.args).toEqual({ page_id: "returns" });
     expect(await h.call("order_status", { order_id: "ord-1" })).toMatchObject({ output: { state: "live", release: "1.0.0" } });
   });
 

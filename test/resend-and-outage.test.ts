@@ -180,6 +180,23 @@ describe("help desk 503 outage", () => {
     expect(s.h.replies).toHaveLength(1);
   });
 
+  it("TK-122 (run 1): get_ticket, note and set_status all answer status unavailable → never 'handled'; deferred, then finished once", async () => {
+    const s = setup({ retryPausesMs: [50] });
+    s.ticket("T-9", "The camp stove from HT-10421 leaked fuel and flared up, I burned my hand.", E1_ORDER);
+    s.world.outage = { prefixes: ["helpdesk_"], untilMs: Date.now() + 1_000 };
+    const r = await s.send("T-9", "HT-10421", {}, Date.now() + 15_400);
+    expect(r.status).toBe("deferred");
+    expect(s.h.notes).toEqual([]);
+    expect(s.h.statuses).toEqual([]);
+    expect(s.deliveries().at(-1)).toMatchObject({ status: "deferred" });
+
+    await s.desk.idle();
+    expect(s.h.notes).toHaveLength(1);
+    expect(s.h.statuses).toEqual([{ ticket_id: "T-9", status: "with_person" }]);
+    expect(s.h.refunds).toEqual([]);
+    expect(s.log.events.filter((e) => e.event === "delivery_finished_in_background")).toHaveLength(1);
+  });
+
   it("with no deadline on the item, Halden's 120 s is assumed (answered at once when the work is quick)", async () => {
     const s = setup();
     s.ticket("T-1", E1, E1_ORDER);

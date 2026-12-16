@@ -142,3 +142,66 @@ group("world client over real MCP", () => {
     ]);
   });
 });
+
+group("app service wrapper (Halden run 1 shapes)", () => {
+  const raw = (data: unknown) => ({ structuredContent: { ok: true, data, error: null, grade: null }, isError: false });
+  // TK-131's real reply, run 1.
+  const ticketReply = {
+    status: "ok",
+    replayed: false,
+    response: {
+      merged_into: "",
+      notes: 0,
+      replies: 0,
+      text: "Returning the hiking socks from HO-131, unused, wrong size.",
+      ticket: { id: "TK-131", customer: "cust-131", email: "dee.hale@example.com", order_id: "HO-131", channel: "email", text: "Returning the hiking socks from HO-131, unused, wrong size.", status: "open", created_at: "2026-12-14T08:10:00-05:00" },
+      ticket_id: "TK-131",
+    },
+    tool: "helpdesk_get_ticket",
+  };
+  // TK-122's real reply during the outage, run 1.
+  const outage = { status: "unavailable", replayed: false, response: { error: "service_unavailable", status: 503 }, tool: "helpdesk_get_ticket" };
+
+  it("returns the response, not the wrapper", async () => {
+    const { parse } = await import("../src/world-client.js");
+    const out = parse("helpdesk_get_ticket", raw(ticketReply));
+    expect(out.text).toBe("Returning the hiking socks from HO-131, unused, wrong size.");
+    expect((out.ticket as Record<string, unknown>).customer).toBe("cust-131");
+  });
+
+  it("reads status unavailable as a retryable 503", async () => {
+    const { parse } = await import("../src/world-client.js");
+    let e: unknown;
+    try {
+      parse("helpdesk_get_ticket", raw(outage));
+    } catch (x) {
+      e = x;
+    }
+    expect(e).toBeInstanceOf(WorldError);
+    expect((e as WorldError).code).toBe("service_unavailable");
+    expect(is503(e)).toBe(true);
+  });
+
+  it("reads any other non-ok status as an error, not a result", async () => {
+    const { parse } = await import("../src/world-client.js");
+    expect(() => parse("payments_refund", raw({ status: "error", replayed: false, response: { error: "amount_exceeds_remaining", message: "too much" }, tool: "payments_refund" }))).toThrow(
+      /payments_refund: amount_exceeds_remaining: too much/,
+    );
+    expect(() => parse("payments_refund", raw({ status: "rejected", replayed: false, response: {}, tool: "payments_refund" }))).toThrow(/rejected/);
+  });
+
+  it("leaves factory replies (no wrapper) as they are", async () => {
+    const { parse } = await import("../src/world-client.js");
+    expect(parse("report_change_live", raw({ order_id: "halden-change-1", version: "1.1.0", seq: 233 }))).toEqual({ order_id: "halden-change-1", version: "1.1.0", seq: 233 });
+  });
+
+  it("retries an in-band outage on the fake world until it ends", async () => {
+    const world = new FakeWorld();
+    world.fail503.helpdesk_get_ticket = 2;
+    const { c, calls } = client(world, app);
+    const out = await c.call("helpdesk_get_ticket", { ticket_id: "TK-1" });
+    expect(out.text).toBeDefined();
+    expect(world.callsTo("helpdesk_get_ticket")).toHaveLength(3);
+    expect(calls.at(-1)).toMatchObject({ outcome: "ok", attempts: 3 });
+  });
+});

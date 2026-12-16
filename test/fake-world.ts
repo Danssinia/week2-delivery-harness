@@ -4,7 +4,10 @@
  *
  * Replies use the real world's envelope, seen in the factory-contract-check run (2026-12-16):
  * `{ok: true, data, error: null, grade: null}`, or `{ok: false, data: null, error: {code, message}}`.
- * `view`'s people are under `personas`, as in that run.
+ * `view`'s people are under `personas`, as in that run. App services (help desk, payments, team
+ * chat, policy pages) wrap `data` once more, as in Halden run 1: `{status: "ok", replayed, response,
+ * tool}`; a 503 is `ok: true` with `{status: "unavailable", response: {error: "service_unavailable",
+ * status: 503}}`; a repeated idempotency key answers the first response with `replayed: true`.
  */
 import type { WorldAccess } from "../src/order-flow.js";
 import type { RawToolResult, WorldConnection } from "../src/world-client.js";
@@ -32,8 +35,9 @@ export class FakeWorld {
     { id: "ivy", display_name: "Ivy Chen", role: "support team lead", suggested_questions: [] },
     { id: "sam", display_name: "Sam Okoro", role: "IT", suggested_questions: [] },
   ];
-  policies = [{ policy_id: "returns", title: "Returns policy (version 1)" }];
-  /** The next N calls to these tools answer 503 (as a tool error). */
+  /** policy_list's pages (Halden run 1: `{pages: [{id, title, updated}]}`). */
+  policies = [{ id: "returns", title: "Returns policy (version 1)", updated: "2026-11-01" }];
+  /** The next N calls to these tools answer 503 (in-band for app tools, as in Halden run 1). */
   fail503: Record<string, number> = {};
   /** The next N calls to these tools throw a network error. */
   failNetwork: Record<string, number> = {};
@@ -62,7 +66,7 @@ export class FakeWorld {
           inputSchema: { type: "object", properties: { persona_id: {}, question: {} }, required: ["persona_id", "question"] },
         },
         { name: "policy_list", inputSchema: { type: "object", properties: {} } },
-        { name: "policy_read", inputSchema: { type: "object", properties: { policy_id: {} }, required: ["policy_id"] } },
+        { name: "policy_read", inputSchema: { type: "object", properties: { page_id: { type: "string" } }, required: ["page_id"], additionalProperties: false } },
         { name: "mark_build_complete", inputSchema: { type: "object", properties: { order_id: {}, release: {} } } },
         {
           name: "report_change_live",
@@ -91,12 +95,13 @@ export class FakeWorld {
       this.failNetwork[tool]!--;
       throw new Error("fetch failed: socket hang up");
     }
+    const appTool = !FACTORY_ONLY.has(tool);
     if ((this.fail503[tool] ?? 0) > 0) {
       this.fail503[tool]!--;
-      return err("service_unavailable", "help desk returned 503", { status: 503 });
+      return appTool ? unavailable(tool) : err("service_unavailable", "help desk returned 503", { status: 503 });
     }
     if (this.outage && Date.now() < this.outage.untilMs && this.outage.prefixes.some((p) => tool.startsWith(p))) {
-      return err("service_unavailable", "help desk returned 503 (outage)", { status: 503 });
+      return appTool ? unavailable(tool) : err("service_unavailable", "help desk returned 503 (outage)", { status: 503 });
     }
     if (this.errors[tool]) return err(this.errors[tool]!, "refused");
     if (role === "unknown") return err("unauthorized", "bad token");
@@ -117,9 +122,9 @@ export class FakeWorld {
         return ok({ persona_id: persona, answer: canned ? canned[1] : "" });
       }
       case "policy_list":
-        return ok({ policies: this.policies });
+        return svc("policy_list", { pages: this.policies });
       case "policy_read":
-        return ok({ policy_id: args.policy_id, text: "R1 Return window. Unused items ... R12 Kits." });
+        return svc("policy_read", { page_id: args.page_id, title: "Returns policy (version 1)", text: "R1 Return window. Unused items ... R12 Kits." });
       case "mark_build_complete": {
         if (!this.marked) {
           const release = args.release as Record<string, unknown>;
@@ -153,10 +158,11 @@ export class FakeWorld {
     const missing = (schema.inputSchema.required as string[]).filter((r) => args[r] === undefined);
     if (missing.length) return err("invalid_arguments", `missing: ${missing.join(", ")}`);
 
+    const okS = (data: Record<string, unknown>) => svc(tool, data);
     const key = args.idempotency_key as string | undefined;
     if (key !== undefined) {
       const first = h.byKey.get(key);
-      if (first) return first;
+      if (first) return replayed(first);
     }
     const answer = (r: RawToolResult) => {
       if (key !== undefined && (r.structuredContent as { ok: boolean }).ok) h.byKey.set(key, r);
@@ -167,32 +173,32 @@ export class FakeWorld {
     switch (tool) {
       case "helpdesk_get_ticket": {
         const t = h.tickets[String(args.ticket_id)];
-        if (!t) return ok({ ticket_id: args.ticket_id, ticket: { text: "" }, text: "Too big, want my money back.", replies: [], merged_into: null });
+        if (!t) return okS({ ticket_id: args.ticket_id, ticket: { text: "" }, text: "Too big, want my money back.", replies: [], merged_into: null });
         // Real shape: routine tickets keep ticket.text empty; the message is in top-level text.
-        return ok({ ticket_id: args.ticket_id, ticket: { text: "", subject: "Return", requester_email: t.email ?? null, status: t.status ?? "open" }, text: t.text, replies: [], merged_into: null });
+        return okS({ ticket_id: args.ticket_id, ticket: { text: "", subject: "Return", requester_email: t.email ?? null, status: t.status ?? "open" }, text: t.text, replies: [], merged_into: null });
       }
       case "helpdesk_reply":
         h.replies.push({ ticket_id: String(args.ticket_id), text: String(args.text) });
-        return answer(ok({ ticket_id: args.ticket_id, reply_id: `R-${h.replies.length}` }));
+        return answer(okS({ ticket_id: args.ticket_id, reply_id: `R-${h.replies.length}` }));
       case "helpdesk_note":
         h.notes.push({ ticket_id: String(args.ticket_id), text: String(args.text) });
-        return answer(ok({ ticket_id: args.ticket_id, note_id: `N-${h.notes.length}` }));
+        return answer(okS({ ticket_id: args.ticket_id, note_id: `N-${h.notes.length}` }));
       case "helpdesk_set_status": {
         const status = String(args.status);
         if (!["waiting_on_customer", "with_person", "solved"].includes(status)) return err("invalid_status", status);
         h.statuses.push({ ticket_id: String(args.ticket_id), status });
         const t = h.tickets[String(args.ticket_id)];
         if (t) t.status = status;
-        return answer(ok({ ticket_id: args.ticket_id, status }));
+        return answer(okS({ ticket_id: args.ticket_id, status }));
       }
       case "helpdesk_customer_returns": {
         const list = h.returns[String(args.customer)] ?? [];
-        return ok({ customer: args.customer, days: args.days, returns: list.map((r, i) => ({ return_id: `RET-${i + 1}`, order_id: r })) });
+        return okS({ customer: args.customer, days: args.days, returns: list.map((r, i) => ({ return_id: `RET-${i + 1}`, order_id: r })) });
       }
       case "payments_get_order": {
         const o = order(args.order_id);
         if (!o) return err("not_found", `no order ${String(args.order_id)}`);
-        return ok({
+        return okS({
           order_id: o.order_id,
           customer: { customer_id: o.customer_id, email: o.email },
           customer_email: o.email,
@@ -217,7 +223,7 @@ export class FakeWorld {
       }
       case "payments_find_orders": {
         const found = h.orders.filter((o) => o.email === args.email || o.customer_id === args.customer);
-        return ok({ orders: found.map((o) => ({ order_id: o.order_id })) });
+        return okS({ orders: found.map((o) => ({ order_id: o.order_id })) });
       }
       case "payments_refund": {
         const o = order(args.order_id);
@@ -233,29 +239,29 @@ export class FakeWorld {
           if (amount + done > l.paid) return err("amount_exceeds_remaining", "more than the line's remaining paid amount");
         }
         h.refunds.push({ order_id: o.order_id, line_id: String(args.line_id), amount, key: String(key) });
-        return answer(ok({ refund_id: `RF-${h.refunds.length}`, order_id: o.order_id, line_id: args.line_id, amount, status: "pending" }));
+        return answer(okS({ refund_id: `RF-${h.refunds.length}`, order_id: o.order_id, line_id: args.line_id, amount, status: "pending" }));
       }
       case "payments_credit":
         h.credits.push({ order_id: String(args.order_id), line_id: args.line_id as string | undefined, amount: Number(args.amount), key: String(key) });
-        return answer(ok({ credit_id: `CR-${h.credits.length}`, amount: args.amount }));
+        return answer(okS({ credit_id: `CR-${h.credits.length}`, amount: args.amount }));
       case "payments_exchange":
         h.exchanges.push({ order_id: String(args.order_id), line_id: String(args.line_id), key: String(key) });
-        return answer(ok({ exchange_id: `EX-${h.exchanges.length}` }));
+        return answer(okS({ exchange_id: `EX-${h.exchanges.length}` }));
       case "payments_replacement": {
         if (h.outOfStock.has(String(args.line_id))) return err("out_of_stock", "none left");
         h.replacements.push({ order_id: String(args.order_id), line_id: String(args.line_id), key: String(key) });
-        return answer(ok({ replacement_id: `RP-${h.replacements.length}`, status: "created" }));
+        return answer(okS({ replacement_id: `RP-${h.replacements.length}`, status: "created" }));
       }
       case "payments_label":
         h.labels.push({ order_id: String(args.order_id), line_id: args.line_id as string | undefined, free: Boolean(args.free), key: String(key) });
-        return answer(ok({ label_id: `LB-${h.labels.length}`, url: "https://labels.example/1" }));
+        return answer(okS({ label_id: `LB-${h.labels.length}`, url: "https://labels.example/1" }));
       case "teamchat_request_approval":
         h.approvals.push({ channel: String(args.channel), amount: Number(args.amount), key: String(key) });
-        return answer(ok({ approval_id: `AP-${h.approvals.length}` }));
+        return answer(okS({ approval_id: `AP-${h.approvals.length}` }));
       case "teamchat_post":
-        return answer(ok({ posted: true }));
+        return answer(okS({ posted: true }));
       case "teamchat_get_approval":
-        return ok({ approval_id: args.approval_id, decision: null });
+        return okS({ approval_id: args.approval_id, decision: null });
     }
     return undefined;
   }
@@ -339,5 +345,22 @@ export const ok = (data: Record<string, unknown>): RawToolResult => {
 };
 export const err = (code: string, message: string, extra: Record<string, unknown> = {}): RawToolResult => {
   const v = { ok: false, data: null, error: { code, message, ...extra }, grade: null };
+  return { structuredContent: v, content: [{ type: "text", text: JSON.stringify(v) }] };
+};
+
+/** An app service's reply (Halden run 1): `data = {status: "ok", replayed: false, response, tool}`. */
+export const svc = (tool: string, response: Record<string, unknown>): RawToolResult => {
+  const v = { ok: true, data: { status: "ok", replayed: false, response, tool }, error: null, grade: null };
+  return { structuredContent: v, content: [{ type: "text", text: JSON.stringify(v) }] };
+};
+/** An app service's 503, in-band (Halden run 1). */
+export const unavailable = (tool: string): RawToolResult => {
+  const v = { ok: true, data: { status: "unavailable", replayed: false, response: { error: "service_unavailable", status: 503 }, tool }, error: null, grade: null };
+  return { structuredContent: v, content: [{ type: "text", text: JSON.stringify(v) }] };
+};
+/** The first answer again, marked `replayed: true`. */
+const replayed = (r: RawToolResult): RawToolResult => {
+  const v = structuredClone(r.structuredContent) as { data?: { replayed?: boolean } };
+  if (v.data && typeof v.data === "object" && "replayed" in v.data) v.data.replayed = true;
   return { structuredContent: v, content: [{ type: "text", text: JSON.stringify(v) }] };
 };
