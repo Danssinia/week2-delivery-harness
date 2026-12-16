@@ -328,18 +328,27 @@ export function readOrderIds(data: Record<string, unknown>): { ids: string[]; gu
 
 /**
  * helpdesk_customer_returns' data → how many returns it lists, leaving out this ticket's own
- * (DEFAULT D3: earlier returns only). Undefined when the shape is not understood (GUESS: shape not
- * in the guide).
+ * (DEFAULT D3: earlier returns only). NOT SEEN in runs 1-2 (never called), so it is read
+ * tolerantly: a list under a likely name (also one level down), or a count. Undefined when
+ * nothing fits; the desk then logs it and goes on (the count does not block the ticket).
  */
 export function readReturnsCount(data: Record<string, unknown>, ticketId: string): { count: number | undefined; guesses: string[] } {
   const f = new Fields();
-  const list = f.get(data, "returns list", [], ["returns", "items", "results", "value"]);
-  if (Array.isArray(list)) {
-    const count = list.filter((r) => !(isObj(r) && str(r.ticket_id ?? r.ticket) === ticketId)).length;
-    return { count, guesses: f.guesses };
+  const LISTS = ["returns", "return_ids", "items", "results", "value", "list", "data", "recent_returns"];
+  const COUNTS = ["count", "total", "returns_count", "return_count", "n", "number"];
+  const own = (r: unknown) => (isObj(r) ? str(r.ticket_id ?? r.ticket) === ticketId : r === ticketId);
+  const fromList = (list: unknown[]) => list.filter((r) => !own(r)).length;
+  const whole = (n: unknown) => (typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : typeof n === "string" && /^\d+$/.test(n) ? Number(n) : undefined);
+
+  const list = f.get(data, "returns list", [], LISTS);
+  if (Array.isArray(list)) return { count: fromList(list), guesses: f.guesses };
+  if (isObj(list)) {
+    const inner = pick(list, [...LISTS, ...COUNTS]);
+    if (inner && Array.isArray(inner.value)) return { count: fromList(inner.value), guesses: [...f.guesses, `returns read from "${inner.name}" one level down`] };
+    if (inner && whole(inner.value) !== undefined) return { count: whole(inner.value), guesses: [...f.guesses, `returns count read from "${inner.name}" one level down`] };
   }
-  const n = f.get(data, "returns count", [], ["count", "total", "returns_count"]);
-  return { count: typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : undefined, guesses: f.guesses };
+  const n = f.get(data, "returns count", [], COUNTS);
+  return { count: whole(n), guesses: f.guesses };
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -218,3 +218,37 @@ describe("R4 per item (run-1 fix 5)", () => {
     expect(s.h.statuses).toEqual([{ ticket_id: "T-40", status: "solved" }]);
   });
 });
+
+describe("R11 count not readable (run-2 fix 4)", () => {
+  const ord = () => order({ order_id: "HO-131", delivered_at: "2026-12-08", lines: [{ line_id: "L1", name: "Hiking socks 3-pack", paid: 2400 }] });
+  const TEXT = "Returning the hiking socks from HO-131, unused, wrong size.";
+
+  it("a reply we cannot read is logged whole and counts as 0: the ticket is decided, not blocked", async () => {
+    const s = setup();
+    s.h.returnsReply = { something: "else" };
+    s.ticket("TK-131", TEXT, ord());
+    const r = await s.send("TK-131", "HO-131");
+    expect(r.status).toBe("handled");
+    expect(s.h.refunds).toEqual([{ order_id: "HO-131", line_id: "L1", amount: 1600, key: "run-A:TK-131:L1:refund" }]);
+    expect(s.log.events.find((e) => e.event === "returns_count_unreadable")).toMatchObject({ reply: { something: "else" }, counted_as: 0 });
+  });
+
+  it("a refused call (not an outage) also counts as 0, logged", async () => {
+    const s = setup();
+    s.world.errors.helpdesk_customer_returns = "customer_unknown";
+    s.ticket("TK-131", TEXT, ord());
+    const r = await s.send("TK-131", "HO-131");
+    expect(r.status).toBe("handled");
+    expect(s.h.refunds).toHaveLength(1);
+    expect(s.log.events.some((e) => e.event === "returns_count_call_refused")).toBe(true);
+  });
+
+  it("a readable count above 3 still hands the ticket to a person (R11)", async () => {
+    const s = setup();
+    s.h.returnsReply = { returns: [{}, {}, {}, {}] };
+    s.ticket("TK-131", TEXT, ord());
+    await s.send("TK-131", "HO-131");
+    expect(s.h.refunds).toEqual([]);
+    expect(s.h.statuses).toEqual([{ ticket_id: "TK-131", status: "with_person" }]);
+  });
+});

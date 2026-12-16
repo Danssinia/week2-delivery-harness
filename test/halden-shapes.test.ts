@@ -4,7 +4,7 @@
  * from `{status, replayed, response, tool}` by the world client.
  */
 import { describe, expect, it } from "vitest";
-import { readOrder, readTicket } from "../src/halden-shapes.js";
+import { readOrder, readOrderIds, readReturnsCount, readTicket } from "../src/halden-shapes.js";
 
 describe("ticket (real, run 1)", () => {
   // TK-131's `response`, verbatim.
@@ -125,5 +125,23 @@ describe("order (real, Halden run 2): lines keyed by line id", () => {
   it("a list of lines is still accepted", () => {
     const asList = { order: { ...ho104.order, lines: Object.values(ho104.order.lines) } };
     expect(read(asList, "HO-104").value.lines.map((l) => l.line_id)).toEqual(["L1"]);
+  });
+});
+
+describe("helpdesk_customer_returns and payments_find_orders, read tolerantly (run-2 fix 4)", () => {
+  it("returns: a list (own ticket left out), a list one level down, a count", () => {
+    expect(readReturnsCount({ returns: [{ ticket_id: "TK-1" }, { ticket_id: "TK-0" }] }, "TK-1").count).toBe(1);
+    expect(readReturnsCount({ returns: ["RET-1", "RET-2", "RET-3", "RET-4"] }, "TK-1").count).toBe(4);
+    expect(readReturnsCount({ customer: { returns: [{}, {}] } } as Record<string, unknown>, "TK-1").count).toBeUndefined();
+    expect(readReturnsCount({ data: { items: [{}, {}] } }, "TK-1").count).toBe(2);
+    expect(readReturnsCount({ count: 5 }, "TK-1").count).toBe(5);
+    expect(readReturnsCount({ result: { total: "2" } } as Record<string, unknown>, "TK-1").count).toBeUndefined();
+    expect(readReturnsCount({ returns_count: "3" }, "TK-1").count).toBe(3);
+    expect(readReturnsCount({ weird: true }, "TK-1").count).toBeUndefined();
+  });
+  it("find_orders: the real {order_ids: []}, and other likely shapes", () => {
+    expect(readOrderIds({ order_ids: [] }).ids).toEqual([]);
+    expect(readOrderIds({ order_ids: ["HO-106"] })).toEqual({ ids: ["HO-106"], guesses: [] });
+    expect(readOrderIds({ orders: [{ order_id: "HO-1" }, { id: "HO-2" }] }).ids).toEqual(["HO-1", "HO-2"]);
   });
 });

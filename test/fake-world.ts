@@ -209,6 +209,7 @@ export class FakeWorld {
         return answer(okS({ ticket_id: args.ticket_id, status }));
       }
       case "helpdesk_customer_returns": {
+        if (h.returnsReply !== undefined) return okS(h.returnsReply as Record<string, unknown>);
         const list = h.returns[String(args.customer)] ?? [];
         return okS({ customer: args.customer, days: args.days, returns: list.map((r, i) => ({ return_id: `RET-${i + 1}`, order_id: r })) });
       }
@@ -329,6 +330,8 @@ export interface HaldenState {
   orders: FakeOrder[];
   /** customer id → order ids of their returns in the window. */
   returns: Record<string, string[]>;
+  /** When set, helpdesk_customer_returns answers exactly this (its real shape is not seen yet). */
+  returnsReply?: unknown;
   outOfStock: Set<string>;
   byKey: Map<string, RawToolResult>;
   replies: Array<{ ticket_id: string; text: string }>;
