@@ -201,3 +201,20 @@ describe("the odd ones and safety", () => {
     expect(s.world.calls).toEqual([]);
   });
 });
+
+describe("R4 per item (run-1 fix 5)", () => {
+  it("a return mixing a final-sale item with a normal one: the final-sale item declined, the other refunded", async () => {
+    const s = setup();
+    s.ticket(
+      "T-40",
+      "Order HO-140: returning the trail gaiters and the clearance socks, both unused. I changed my mind.",
+      order({ order_id: "HO-140", delivered_at: "2026-12-05", shipping_fee: 500, lines: [{ line_id: "L1", name: "Trail Gaiters", paid: 4000 }, { line_id: "L2", name: "Clearance Socks", paid: 1500, final_sale: true }] }),
+    );
+    const r = await s.send("T-40", "HO-140");
+    expect(r.status).toBe("handled");
+    expect(s.h.refunds).toEqual([{ order_id: "HO-140", line_id: "L1", amount: 3200, key: "run-A:T-40:L1:refund" }]);
+    expect(s.h.replies[0]!.text).toMatch(/refunded \$32\.00 for the Trail Gaiters.*can't accept the return of the Clearance Socks/s);
+    expect(s.h.replies[0]!.text).toMatch(/R4: final-sale items cannot be returned unless defective/);
+    expect(s.h.statuses).toEqual([{ ticket_id: "T-40", status: "solved" }]);
+  });
+});

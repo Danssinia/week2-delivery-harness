@@ -26,7 +26,9 @@
  *   D16 R10 compares the whole return's total (items plus any shipping refunded) with the limit.
  *   D17 on a Halden Trail error (R5) the original shipping fee is refunded once per return, as
  *       its own amount next to the items, outside the R6 cap (E4: $45 item → $51.95).
- *   D18 a return that mixes final-sale and other lines (not defective) goes to a person.
+ *   D18 (answered by Ivy, R4: "Final-sale items cannot be returned unless defective") R4 is per
+ *       item: in a return that mixes final-sale and other lines (not defective), the final-sale
+ *       lines are declined and the others are decided as usual.
  *   D19 R3's fallback refunds "the item in full": no R7 deduction and no label fee.
  *   D20 a gift's store credit follows the same windows as R1/R2 (credit to day 60, then none).
  *   D21 if the R6 cap leaves nothing to pay, decline citing R6.
@@ -120,7 +122,7 @@ export const POLICY_DEFAULTS: Readonly<Record<string, string>> = Object.freeze({
   D15: "An item that is neither unused nor defective gets no return (R1/R2 cover unused items only): decline.",
   D16: "R10 compares the whole return's total (items plus shipping refunded) with the approval limit.",
   D17: "On a Halden Trail error the original shipping fee is refunded once per return, as its own amount, outside the R6 cap.",
-  D18: "A return mixing final-sale and other lines (not defective) goes to a person.",
+  D18: "R4 per item: in a return mixing final-sale and other lines (not defective), the final-sale lines are declined and the others decided as usual.",
   D19: "R3's fallback refunds the item in full: no R7 deduction and no label fee.",
   D20: "A gift's store credit follows the R1/R2 windows: credit up to day 60, then no return.",
   D21: "If the R6 cap leaves nothing to pay, decline citing R6.",
@@ -230,6 +232,8 @@ export interface Decision extends Money {
   fallback_refund?: Money;
   /** The DEFAULT ids this decision relied on. */
   defaults: string[];
+  /** R4 per item (D18): final-sale items in a mixed return, declined; the rest is decided. */
+  declined_items?: ReturnedItem[];
   /** Null when there is no order to count from (R9). */
   day: number | null;
   policy_version: PolicyVersion;
@@ -451,13 +455,22 @@ export function decide(input: PolicyInput): Decision {
     };
   }
 
-  // R4: final sale, unless defective.
+  // R4: final sale, unless defective. Per item (D18): a mixed return declines the final-sale
+  // lines and goes on with the others.
   const finalSale = returned.filter((r) => r.line.final_sale);
   if (finalSale.length === returned.length) {
     return noMoney("decline", day, ["R4"], [], "Final-sale items cannot be returned unless defective (R4).");
   }
   if (finalSale.length > 0) {
-    return noMoney("hand_to_person", day, ["R4"], ["D18"], "The return mixes final-sale and other items; a person decides.");
+    const rest = decide({ ...input, reader: { ...reader, items: returned.filter((r) => !r.line.final_sale).map((r) => r.item) } });
+    const declined = finalSale.map((r) => r.item);
+    return {
+      ...rest,
+      rules: rest.rules.includes("R4") ? rest.rules : [...rest.rules, "R4"],
+      defaults: [...rest.defaults, "D18"],
+      declined_items: [...(rest.declined_items ?? []), ...declined],
+      reason: `${rest.reason} The final-sale ${declined.length === 1 ? "item is" : "items are"} declined (R4).`,
+    };
   }
 
   // R1 / R2 cover unused items only. On Halden Trail's error (a wrong item) the condition does not

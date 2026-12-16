@@ -257,6 +257,12 @@ function names(order: OrderView | null, lines: Array<{ line_id: string; part_id?
   return all.length <= 1 ? (all[0] ?? "your item") : `${all.slice(0, -1).join(", ")} and ${all[all.length - 1]}`;
 }
 
+/** R4 per item (D18): the sentence about the final-sale items a mixed return declines. */
+function declinedText(order: OrderView | null, d: Decision): string {
+  const items = d.declined_items ?? [];
+  return items.length ? ` We can't accept the return of ${names(order, items)}, as final-sale items cannot be returned unless defective.` : "";
+}
+
 export function replyText(opening: string, d: Decision | null, rules: RuleId[] = d?.rules ?? []): string {
   const shown = d ? rules.filter((r) => r !== "R11").map((r) => ruleText(r, d)) : [];
   return [`Hi,`, "", opening, ...(shown.length ? ["", `Our returns policy: ${shown.join("; ")}.`] : []), "", SIGNATURE].join("\n");
@@ -937,7 +943,7 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
     async function act(dec: Decision, order: OrderView | null): Promise<ActOutcome> {
       switch (dec.kind) {
         case "refund": {
-          const text = `We have refunded ${dollars(dec.total_cents)} for ${names(order, dec.lines)} to your original payment method.`;
+          const text = `We have refunded ${dollars(dec.total_cents)} for ${names(order, dec.lines)} to your original payment method.${declinedText(order, dec)}`;
           if (dec.approval_needed) return await requestApproval(dec, dec, order!, "refund", dec.rules, text);
           recordRefunds(await payRefund(reason(dec), dec.lines, dec.shipping_refund_cents, order!, record?.refunded_before), d.run_id, ticketId, order!.order_id, null);
           await reply("refund", replyText(text, dec));
@@ -946,7 +952,7 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
         }
         case "credit": {
           // R8: a gift recipient gets store credit only.
-          const text = `We have issued ${dollars(dec.total_cents)} in store credit for ${names(order, dec.lines)}.`;
+          const text = `We have issued ${dollars(dec.total_cents)} in store credit for ${names(order, dec.lines)}.${declinedText(order, dec)}`;
           if (dec.approval_needed) return await requestApproval(dec, dec, order!, "credit", dec.rules, text);
           await payCredit(reason(dec), dec.lines, order!);
           await reply("credit", replyText(text, dec));
@@ -963,7 +969,7 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
           // only when the customer chooses the credit). DEFAULT: waiting_on_customer; the choice
           // comes as a new delivery.
           memory.put("pending_offer", runKey(d.run_id, ticketId), { ticket_id: ticketId, order_id: order!.order_id, lines: dec.lines, total_cents: dec.total_cents, rules: dec.rules, policy_version: dec.policy_version, approval_needed: dec.approval_needed });
-          await reply("offer", replyText(`We can't refund ${names(order, dec.lines)} now, but we can offer ${dollars(dec.total_cents)} in store credit or an exchange. Please reply with which you prefer.`, dec, dec.rules.filter((r) => r !== "R10")));
+          await reply("offer", replyText(`We can't refund ${names(order, dec.lines)} now, but we can offer ${dollars(dec.total_cents)} in store credit or an exchange. Please reply with which you prefer.${declinedText(order, dec)}`, dec, dec.rules.filter((r) => r !== "R10")));
           await setStatus("waiting_on_customer");
           return { summary: `offered store credit ${moneyText(dec)} or an exchange; replied; waiting_on_customer`, worldStatus: "waiting_on_customer" };
         }

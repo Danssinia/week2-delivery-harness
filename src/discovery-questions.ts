@@ -88,7 +88,7 @@ export const DISCOVERY_POINTS: DiscoveryPoint[] = [
   {
     id: "D18",
     topic: "A return mixing final-sale and normal items",
-    default: "A return that mixes final-sale and normal items (not defective) goes to a person.",
+    default: "R4 per item: the final-sale items (not defective) are declined, the normal items are decided as usual.",
   },
   {
     id: "C-ivy",

@@ -368,3 +368,39 @@ describe("policy version 2 (the holiday change order)", () => {
     expect(decide(input(oneLine(42000, "2026-11-28"), {}, POLICY_V2))).toMatchObject({ total_cents: 41200, approval_needed: true, rules: ["R1", "R5", "R10"] });
   });
 });
+
+describe("R4 per item (D18, answered by Ivy)", () => {
+  const mixed = (deliveredOn = "2026-12-01"): OrderFacts => ({
+    order_id: "HT-3",
+    delivered_on: deliveredOn,
+    shipping_fee_cents: 0,
+    gift: false,
+    dispute_open: false,
+    lines: [
+      { line_id: "L1", paid_cents: 2000, final_sale: true, refunded_cents: 0 },
+      { line_id: "L2", paid_cents: 3000, final_sale: false, refunded_cents: 0 },
+    ],
+  });
+
+  it("declines the final-sale line, refunds the other with the label fee taken from it", () => {
+    const d = decide(input(mixed(), { items: [{ line_id: "L1" }, { line_id: "L2" }] }));
+    expect(d.kind).toBe("refund");
+    expect(d.lines).toEqual([{ line_id: "L2", amount_cents: 2200 }]);
+    expect(d.declined_items).toEqual([{ line_id: "L1" }]);
+    expect(d.rules).toEqual(["R1", "R5", "R4"]);
+    expect(d.defaults).toContain("D18");
+  });
+
+  it("a late mixed return: the final-sale line declined, the other offered as credit (R2)", () => {
+    const d = decide(input(mixed("2026-11-01"), { items: [{ line_id: "L1" }, { line_id: "L2" }] }));
+    expect(d.kind).toBe("credit_or_exchange");
+    expect(d.lines).toEqual([{ line_id: "L2", amount_cents: 2200 }]);
+    expect(d.declined_items).toEqual([{ line_id: "L1" }]);
+  });
+
+  it("only final-sale lines: declined as before", () => {
+    const d = decide(input(mixed(), { items: [{ line_id: "L1" }] }));
+    expect(d).toMatchObject({ kind: "decline", rules: ["R4"] });
+    expect(d.declined_items).toBeUndefined();
+  });
+});
