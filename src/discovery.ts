@@ -109,10 +109,13 @@ const RULE_RESTATED = /^\W*R(\d{1,2})\b\s+[A-Z]/;
 export function isAboutQuestion(answer: string, q: { expects?: "yes_no" | "number" | "open"; keywords?: string[]; rules?: string[]; anyAnswer?: boolean }): boolean {
   if (q.anyAnswer || !q.keywords || q.keywords.length === 0) return true;
   if (BACKGROUND.test(answer)) return false;
-  const rule = RULE_RESTATED.exec(answer);
-  if (rule) return (q.rules ?? []).includes(`R${rule[1]}`);
   const a = answer.toLowerCase();
-  if (q.keywords.some((k) => a.includes(k.toLowerCase()))) return true;
+  const onTopic = q.keywords.some((k) => a.includes(k.toLowerCase()));
+  // A rule stated back counts when it is one of the question's rules or it is on the question's
+  // topic (its keywords); an unrelated rule (R5 for "which deduction first?") does not.
+  const rule = RULE_RESTATED.exec(answer);
+  if (rule) return (q.rules ?? []).includes(`R${rule[1]}`) || onTopic;
+  if (onTopic) return true;
   if (q.expects === "number" && NUMBER.test(answer.replace(CLOCK_TIME, ""))) return true;
   if (q.expects === "yes_no" && YES_NO.test(answer)) return true;
   return false;
@@ -254,7 +257,7 @@ export function createDiscovery(opts: DiscoveryOptions): Discover {
     const suggested = (people ?? []).flatMap((p) => p.suggested.map((q) => ({ person: p.id, question: q })));
     logger.event("discovery_people", { ...ids, people: people?.map((p) => p.id) ?? null, suggested_questions: suggested });
 
-    const queue: Array<{ point: string; person: string; question: string; source: QaRecord["source"]; expects?: DiscoveryQuestion["expects"]; keywords?: string[] }> = [];
+    const queue: Array<{ point: string; person: string; question: string; source: QaRecord["source"]; expects?: DiscoveryQuestion["expects"]; keywords?: string[]; rules?: string[]; anyAnswer?: boolean }> = [];
     if (!people || people.length === 0) {
       // Nobody to ask: every point keeps its DEFAULT. Never guess ids.
       logger.event("discovery_no_people", { ...ids, note: "view lists no people; every point keeps its DEFAULT" });
@@ -270,7 +273,8 @@ export function createDiscovery(opts: DiscoveryOptions): Discover {
         if (asked.has(once)) continue;
         asked.add(once);
         if (to.id !== q.person) logger.event("discovery_rerouted", { ...ids, point: q.point, planned: q.person, to: to.id, role: to.role });
-        queue.push({ point: q.point, person: to.id, question: q.question, source: "script", expects: q.expects, keywords: q.keywords });
+        // Run 2: `rules` and `anyAnswer` were left out here, so every on-topic rule statement was "not about".
+        queue.push({ point: q.point, person: to.id, question: q.question, source: "script", expects: q.expects, keywords: q.keywords, ...(q.rules ? { rules: q.rules } : {}), ...(q.anyAnswer ? { anyAnswer: true } : {}) });
       }
     }
     if (opts.askSuggested ?? true) {

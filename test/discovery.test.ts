@@ -284,3 +284,30 @@ describe("the answer check after Halden run 1", () => {
     expect(MAX_QUESTIONS).toBeLessThan(40);
   });
 });
+
+group("run 2's real replies through the runner (run-2 fix 7)", () => {
+  // Verbatim replies from Halden run 2 (keyed by a part of the question they answered).
+  const R11 = "R11 Hand to a person. An injury or safety incident; a legal threat; an open payment dispute; more than 3 returns by the same customer in the last 90 days. Those tickets come to my team: pass them to a person and make no refund decision.";
+  const R10 = "R10 Approval. Any single refund or credit above $250 waits for approval in #refund-approvals. $250 exactly does not.";
+  const R5 = "R5 Shipping. When the return is Halden Trail's error (wrong item, damaged on arrival, defective), the label is free and the original shipping fee is refunded. Otherwise the shipping fee is not refunded and an $8 label fee is deducted once per return.";
+  const R6 = "R6 Cap. A refund or credit never exceeds what was paid for the returned items, less anything already refunded on them.";
+  const R4 = "R4 Final sale. Final-sale items cannot be returned unless defective.";
+  const R3 = "R3 Defects. An item defective in normal use is covered for 1 year from delivery, worn or not. Offer a replacement first; if it is out of stock or declined, refund the item in full.";
+  const R9 = "R9 Identification. A return needs an order number or an email that matches the order. Without either, ask the customer and take no other action.";
+  const BG = "At 09:00: A few refunds this month went out twice and had to be clawed back.";
+
+  it("a rule stated back on its question's topic counts; background and unrelated rules do not", async () => {
+    const h = start();
+    h.world.answers.rosa = [["always go to a person", R11], ["*", "At 09:00: Return requests went up this month with the holidays coming."]];
+    h.world.answers.tomas = [["fraction of a cent", BG], ["which is taken first", R5], ["more than what was paid", R6], ["Above what amount", R10], ["each item, or for the whole", R10], ["reject", R10], ["once or for each item", R5], ["*", BG]];
+    h.world.answers.ivy = [["mixes final-sale", R4], ["defective item", R3], ["no order number", R9], ["*", "I can walk you through any return rule. Ask me about a specific one."]];
+    h.world.answers.sam = [["*", "Ask me about our systems, errors, approvals or retries."]];
+    await h.submit();
+    const by = (part: string) => h.qaLog().find((r) => r.question.includes(part))!.outcome;
+    for (const q of ["always go to a person", "more than what was paid", "Above what amount", "each item, or for the whole", "once or for each item", "mixes final-sale", "defective item", "no order number"]) expect(by(q), q).toBe("answered");
+    // Run 1's lesson stays: D1 got background, D2 and D7 an unrelated rule.
+    for (const q of ["fraction of a cent", "which is taken first", "reject a refund approval"]) expect(by(q), q).toBe("not_about_question");
+    const mold = h.mold();
+    expect(mold.split("\n").find((l) => l.startsWith("| C-rosa |"))).toContain(`rosa: "${R11}"`);
+  });
+});
