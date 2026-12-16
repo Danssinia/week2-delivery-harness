@@ -90,7 +90,8 @@ export interface PendingApproval {
   pay_reason: string;
   reply_text: string;
   approval_key: string;
-  state: "pending" | "approved" | "rejected";
+  /** "failed": approved, but paying out failed; the ticket was handed to a person. */
+  state: "pending" | "approved" | "rejected" | "failed";
   requested_at: string;
   decided_at?: string;
   decided_by?: string;
@@ -373,6 +374,21 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
 
   const pendingKey = (runId: string | undefined | null, id: string) => runKey(runId, id);
 
+  /** Each refund made, by its key and by refund_id (for refund.settled and duplicate approvals). */
+  function recordRefunds(results: Awaited<ReturnType<ReturnType<typeof ticketOps>["payRefund"]>>, runId: string | undefined, ticketId: string, orderId: string, approvalId: string | null) {
+    for (const r of results) {
+      const refundId = str(r.reply.refund_id) ?? str(r.reply.id) ?? null;
+      const rec = { refund_id: refundId, key: r.key, ticket_id: ticketId, order_id: orderId, line: r.line, amount_cents: r.amount, approval_id: approvalId, at: new Date().toISOString() };
+      memory.put("refund_key", runKey(runId, r.key), rec);
+      if (refundId) {
+        const settled = Boolean(memory.get("refund_settled", runKey(runId, refundId)));
+        memory.put("refund", runKey(runId, refundId), { ...rec, settled });
+      } else {
+        logger.event("world_reply_shape", { run_id: runId ?? null, tool: "payments_refund", guesses: ["refund_id not found"], reply: maskSecrets(r.reply) });
+      }
+    }
+  }
+
   async function ticketCreated(d: Delivery, t: DeliveryTools): Promise<HandlerResult> {
     const ticketId = typeof d.payload.ticket_id === "string" ? d.payload.ticket_id : "";
     const payloadOrder = typeof d.payload.order_id === "string" && d.payload.order_id !== "" ? d.payload.order_id : undefined;
@@ -636,7 +652,7 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
       if (outOfStock) {
         logger.event("refund_desk_out_of_stock", { ...ctx, order_id: order.order_id, fallback_cents: fallback.total_cents });
         if (fallback.approval_needed) return await requestApproval(dec, fallback, order, "refund", fallback.rules, outOfStockText);
-        await payRefund(reason({ ...dec, kind: "refund" }, fallback.rules), fallback.lines, fallback.shipping_refund_cents, order.order_id);
+        recordRefunds(await payRefund(reason({ ...dec, kind: "refund" }, fallback.rules), fallback.lines, fallback.shipping_refund_cents, order.order_id), d.run_id, ticketId, order.order_id, null);
         await reply("replacement-refund", replyText(outOfStockText, dec, fallback.rules));
         await setStatus("solved");
         return { summary: `replacement out of stock: refunded ${dollars(fallback.total_cents)} in full (${fallback.rules.join(", ")}); replied; solved`, worldStatus: "solved" };
@@ -655,7 +671,7 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
         case "refund": {
           const text = `We have refunded ${dollars(dec.total_cents)} for ${names(order, dec.lines)} to your original payment method.`;
           if (dec.approval_needed) return await requestApproval(dec, dec, order!, "refund", dec.rules, text);
-          await payRefund(reason(dec), dec.lines, dec.shipping_refund_cents, order!.order_id);
+          recordRefunds(await payRefund(reason(dec), dec.lines, dec.shipping_refund_cents, order!.order_id), d.run_id, ticketId, order!.order_id, null);
           await reply("refund", replyText(text, dec));
           await setStatus("solved");
           return { summary: `refunded ${moneyText(dec)}; replied; solved`, worldStatus: "solved" };
@@ -700,8 +716,149 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
     }
   }
 
+  // -------------------------------------------------------------------------------------------
+  // Webhooks (ticket 16). The webhook id is checked by the caller (src/webhook.ts); here the
+  // event's own ids: approval_id (via the pending approval's state, and once per approval_id) and
+  // refund_id (once per refund_id).
+
   async function webhook(ev: WebhookEvent): Promise<WebhookOutcome> {
-    return { outcome: "ignored", detail: `webhook ${ev.type} not handled yet (ticket 16)`, world_calls: [] };
+    if (ev.type === "approval.decided") return await approvalDecided(ev);
+    if (ev.type === "refund.settled") return refundSettled(ev);
+    logger.event("webhook_ignored", { run_id: ev.runId ?? null, webhook_id: ev.webhookId, type: ev.type, note: "no action for this event type" });
+    return { outcome: "ignored_type", world_calls: [] };
+  }
+
+  /** refund.settled: recorded against its refund_id; nothing changes in the world. */
+  function refundSettled(ev: WebhookEvent): WebhookOutcome {
+    const refundId = str(ev.data.refund_id);
+    if (!refundId) return { outcome: "malformed", detail: "no refund_id", world_calls: [] };
+    const key = runKey(ev.runId, refundId);
+    if (memory.get("refund_settled", key)) return { outcome: "duplicate_settled", world_calls: [] };
+    const known = memory.get<Record<string, unknown>>("refund", key);
+    memory.put("refund_settled", key, {
+      refund_id: refundId,
+      order_id: str(ev.data.order_id) ?? null,
+      amount: ev.data.amount ?? null,
+      status: ev.data.status ?? null,
+      timestamp: ev.timestamp ?? null,
+      webhook_id: ev.webhookId,
+      known_refund: Boolean(known),
+      recorded_at: new Date().toISOString(),
+    });
+    if (known) memory.put("refund", key, { ...known, settled: true });
+    return { outcome: known ? "settled_recorded" : "settled_recorded_unknown_refund", world_calls: [] };
+  }
+
+  /**
+   * approval.decided: find the pending approval (by approval_id, else by subject). Approved → pay
+   * the stored amounts with the stored keys, reply naming the rules (E2: R1, R5, R10), solved.
+   * Rejected → no money, an internal note, with_person (DEFAULT D7). Unknown → logged, no action.
+   * A second decision for the same approval changes nothing.
+   */
+  async function approvalDecided(ev: WebhookEvent): Promise<WebhookOutcome> {
+    const calls: WorldCallRecord[] = [];
+    const approvalId = str(ev.data.approval_id);
+    const decision = str(ev.data.decision);
+    const base = { run_id: ev.runId ?? null, webhook_id: ev.webhookId, approval_id: approvalId ?? null, decision: decision ?? null };
+    if (!approvalId && !str(ev.data.subject)) return { outcome: "malformed", detail: "no approval_id", world_calls: calls };
+
+    const pkey =
+      (approvalId && memory.get<PendingApproval>("pending_approval", pendingKey(ev.runId, approvalId)) ? pendingKey(ev.runId, approvalId) : undefined) ??
+      (str(ev.data.subject) ? memory.get<string>("pending_approval_by_subject", runKey(ev.runId, str(ev.data.subject)!)) : undefined);
+    const pending = pkey ? memory.get<PendingApproval>("pending_approval", pkey) : undefined;
+    if (!pkey || !pending) {
+      logger.event("webhook_unknown_approval", { ...base, data: maskSecrets(ev.data) });
+      memory.put("approval_unknown", runKey(ev.runId, approvalId ?? `subject:${String(ev.data.subject)}`), { ...base, data: ev.data, at: new Date().toISOString() });
+      return { outcome: "unknown_approval", world_calls: calls };
+    }
+    if (pending.state !== "pending") {
+      logger.event("approval_already_decided", { ...base, state: pending.state, note: "nothing done" });
+      return { outcome: "already_decided", detail: pending.state, world_calls: calls };
+    }
+    if (decision !== "approved" && decision !== "rejected") {
+      logger.event("approval_decision_unknown", { ...base, data: maskSecrets(ev.data) });
+      return { outcome: "unknown_decision", world_calls: calls };
+    }
+
+    // Once per approval: a second event for it (any webhook id) waits for, then reuses, the first.
+    const { answer, repeat } = await memory.once<WebhookOutcome>("approval_decided", pkey, async () => {
+      const client = opts.client(pending.run_id ?? undefined, pending.product_id);
+      if (!client) throw new Error(`no app client for product ${pending.product_id} in run ${pending.run_id}`);
+      const runId = pending.run_id ?? undefined;
+      const ctx = { run: runId, ticketId: pending.ticket_id, approval_id: pending.approval_id, webhook_id: ev.webhookId };
+      const ops = ticketOps({ client, logger, runId, ticketId: pending.ticket_id, ctx, record: (c) => calls.push({ at: new Date().toISOString(), ...c }) });
+      const save = (state: PendingApproval["state"]) =>
+        memory.put("pending_approval", pkey, { ...pending, state, decided_at: new Date().toISOString(), decided_by: str(ev.data.by) ?? null });
+
+      if (decision === "rejected") {
+        await ops.note("approval-rejected", `Approval ${pending.approval_id ?? pending.subject} was rejected${str(ev.data.by) ? ` by ${str(ev.data.by)}` : ""}: no ${pending.kind} of ${dollars(pending.total_cents)} was made. A person decides (DEFAULT D7).`);
+        await ops.setStatus("with_person");
+        save("rejected");
+        return { outcome: "rejected", detail: `no money; note; with_person`, world_calls: calls };
+      }
+
+      try {
+        let paid = "";
+        if (pending.kind === "refund") {
+          paid = await payApproved(ops, pending, runId);
+        } else {
+          await ops.payCredit(pending.pay_reason, pending.lines, pending.order_id);
+          paid = `credited ${dollars(pending.total_cents)}`;
+        }
+        await ops.reply(`approved-${pending.kind}`, pending.reply_text);
+        await ops.setStatus("solved");
+        save("approved");
+        return { outcome: "approved", detail: `${paid}; replied; solved`, world_calls: calls };
+      } catch (err) {
+        logger.event("approval_payout_failed", { ...ctx, error: String(err).slice(0, 500), done: ops.done });
+        save("failed");
+        try {
+          await ops.note("approval-failed", `Approval ${pending.approval_id ?? pending.subject} was approved, but paying out failed (${String(err).slice(0, 200)}). Done: ${ops.done.join(", ") || "nothing"}. A person must finish it.`);
+          await ops.setStatus("with_person");
+        } catch (err2) {
+          logger.event("approval_to_person_failed", { ...ctx, error: String(err2).slice(0, 300) });
+        }
+        return { outcome: "approved_payout_failed", detail: ops.done.join(", "), world_calls: calls };
+      }
+    });
+    if (repeat) {
+      logger.event("approval_already_decided", { ...base, note: "same approval_id again: nothing done" });
+      return { outcome: "already_decided", detail: answer.outcome, world_calls: [] };
+    }
+    return answer;
+  }
+
+  /**
+   * Pays an approved refund once. Before each line: our own record of a refund under the same key,
+   * then the order's refunded amount (if what is left on the line is less than this refund, it was
+   * already paid). The world's idempotency key is the last guard.
+   */
+  async function payApproved(ops: ReturnType<typeof ticketOps>, p: PendingApproval, runId: string | undefined): Promise<string> {
+    const order = await ops.getOrder(p.order_id);
+    if (!order) throw new Error(`order ${p.order_id} not found`);
+    const toPay: LineAmount[] = [];
+    const skipped: string[] = [];
+    for (const l of p.lines) {
+      const key = ops.lineKey(l, "refund");
+      if (memory.get("refund_key", runKey(runId, key))) {
+        skipped.push(`${lineName(l)} (already refunded under ${key})`);
+        continue;
+      }
+      const line = order.lines.find((x) => x.line_id === l.line_id);
+      const left = line ? line.paid_cents - line.refunded_cents : 0;
+      if (!line || left < l.amount_cents) {
+        logger.event("refund_already_on_order", { run_id: runId ?? null, ticket_id: p.ticket_id, line: lineName(l), amount: l.amount_cents, left_on_line: left, note: "not refunded again" });
+        skipped.push(`${lineName(l)} (order shows only ${left} left)`);
+        continue;
+      }
+      toPay.push(l);
+    }
+    const shipKey = ops.lineKey({ line_id: "shipping" }, "refund");
+    const shipping = p.shipping_refund_cents > 0 && !memory.get("refund_key", runKey(runId, shipKey)) ? p.shipping_refund_cents : 0;
+    const results = await ops.payRefund(p.pay_reason, toPay, shipping, p.order_id);
+    recordRefunds(results, runId, p.ticket_id, p.order_id, p.approval_id);
+    const paid = results.reduce((t, r) => t + r.amount, 0);
+    return `refunded ${dollars(paid)}${skipped.length ? `; skipped ${skipped.join(", ")}` : ""}`;
   }
 
   return {

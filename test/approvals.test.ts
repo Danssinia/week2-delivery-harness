@@ -6,18 +6,9 @@ import { describe, expect, it } from "vitest";
 import type { PendingApproval } from "../src/refund-desk.js";
 import { runKey } from "../src/run-scope.js";
 import { E_TEXTS } from "./e-examples.js";
-import type { FakeOrder } from "./fake-world.js";
-import { RUN, setup } from "./refund-desk-harness.js";
+import { E2_ORDER, RUN, setup } from "./refund-desk-harness.js";
 
 const text = (id: string) => E_TEXTS.find((e) => e.id === id)!.text;
-export const E2_ORDER: FakeOrder = {
-  order_id: "HT-10388",
-  customer_id: "C-2",
-  email: "lee@example.com",
-  delivered_at: "2026-11-28",
-  shipping_fee: 0,
-  lines: [{ line_id: "L1", name: "Two-Person Tent", paid: 42000 }],
-};
 
 describe("approval requests (R10)", () => {
   it("E2: one approval request for 41200 on refund-approvals, an internal note, deferred, no refund", async () => {

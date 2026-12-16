@@ -14,6 +14,7 @@ import { readerSettings } from "./config.js";
 import { readerModelsFrom } from "./reader-models.js";
 import { createRefundDesk } from "./refund-desk.js";
 import { createTicketReader } from "./ticket-reader.js";
+import { createWebhookHandler } from "./webhook.js";
 import { connectWorld } from "./world-client.js";
 import { connectRelay, ReconnectingRelay } from "./relay.js";
 import { createItemHandler, RelayLoop, rememberReplies } from "./relay-loop.js";
@@ -49,6 +50,7 @@ async function main() {
   // The refund desk gets the app-token client for the delivery's run and product, never the factory one.
   const handlers = createRefundDesk({ memory, logger, reader, client: (runId, productId) => orders.appClient(productId, runId) });
   const deliver = createDeliver({ memory, logger, handlers });
+  const webhook = createWebhookHandler({ memory, logger, desk: handlers });
   const relay = new ReconnectingRelay(
     () => connectRelay(config.relayUrl, config.relayKey),
     (event, detail) => logger.event(event, { url: config.relayUrl.href, ...detail }),
@@ -56,7 +58,7 @@ async function main() {
   const loop = new RelayLoop({
     relay,
     logger,
-    handle: rememberReplies(createItemHandler(createFrontDoor({ ...orders.tools, deliver }), logger), memory, logger),
+    handle: rememberReplies(createItemHandler(createFrontDoor({ ...orders.tools, deliver }), logger, webhook), memory, logger),
   });
   loop.start();
 
@@ -65,7 +67,7 @@ async function main() {
     if (stopping) process.exit(1); // second Ctrl+C: leave now
     stopping = true;
     logger.event("shutting_down");
-    await Promise.race([loop.stop(), new Promise((r) => setTimeout(r, 30_000))]);
+    await Promise.race([loop.stop().then(() => webhook.idle()), new Promise((r) => setTimeout(r, 30_000))]);
     await relay.close();
     memory.close();
     process.exit(0);

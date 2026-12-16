@@ -52,6 +52,16 @@ export function setup(opts: { reader?: (text: string) => ReaderResult } = {}) {
     if (order) world.halden.orders.push(order);
   };
   const deliveries = () => log.deliveries as unknown as DeliveryRecord[];
-  return { world, memory, log, send, ticket, deliveries, h: world.halden };
+  return { world, memory, log, send, ticket, deliveries, h: world.halden, desk: handlers, deliver };
 }
 
+
+/** E2: a two-person tent, $420, delivered Nov 28 (day 16 on Dec 14). */
+export const E2_ORDER: FakeOrder = {
+  order_id: "HT-10388",
+  customer_id: "C-2",
+  email: "lee@example.com",
+  delivered_at: "2026-11-28",
+  shipping_fee: 0,
+  lines: [{ line_id: "L1", name: "Two-Person Tent", paid: 42000 }],
+};

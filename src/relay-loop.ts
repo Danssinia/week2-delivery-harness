@@ -30,7 +30,7 @@ const MAX_OUTPUT_BYTES = 64 * 1024;
 export type ItemHandler = (item: InboxItem) => Promise<ToolResult>;
 
 /** Hands an item to its handler by kind. */
-export function createItemHandler(frontDoor: FrontDoor, logger?: Logger): ItemHandler {
+export function createItemHandler(frontDoor: FrontDoor, logger?: Logger, webhook?: ItemHandler): ItemHandler {
   return async (item) => {
     switch (item.kind) {
       case "health":
@@ -48,8 +48,9 @@ export function createItemHandler(frontDoor: FrontDoor, logger?: Logger): ItemHa
         logger?.event("probe_received", { message_id: item.messageId, item: item.raw });
         return { output: { status: 200, body: "OK" } };
       case "webhook":
-        // Webhook handling arrives with the refund desk (ticket 16).
-        return { error: { code: "not_implemented", message: "webhook handling is not built yet" } };
+        // approval.decided, refund.settled → the refund desk (src/webhook.ts), answered {} within 10 s.
+        if (webhook) return webhook(item);
+        return { error: { code: "not_implemented", message: "no webhook handler configured" } };
       default:
         return { error: { code: "unknown_kind", message: `Unknown item kind ${JSON.stringify(item.kind)}` } };
     }
