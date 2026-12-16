@@ -45,7 +45,11 @@ export function nvidiaModel(opts: NvidiaOptions): ReaderModel {
           { role: "system", content: system },
           { role: "user", content: req.user },
         ],
-        temperature: 0.1,
+        // As deterministic as the hosted API allows: its schema has temperature > 0 (exclusive),
+        // so the smallest step, a tiny top_p (nearly greedy) and a fixed seed.
+        temperature: 0.01,
+        top_p: 0.01,
+        seed: 42,
         max_tokens: 1024,
         stream: false,
         ...(thinkingOff ? { chat_template_kwargs: { enable_thinking: false } } : {}),

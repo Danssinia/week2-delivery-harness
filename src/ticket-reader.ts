@@ -10,14 +10,21 @@
  * - Anything short of a clear, valid reading is `with_person` (DEFAULT): the model said it is
  *   unclear, the output was invalid, or the call failed, was rate-limited or ran out of time. The
  *   reason is logged.
- * - Order: keyword rules (src/keyword-reader.ts) when they are sure, then the models in turn:
- *   NVIDIA Nemotron, then Gemini (src/reader-models.ts), then a person. The result and the log
- *   say which reader answered (rules, nvidia, gemini).
+ * - Order: NVIDIA Nemotron (lightning, then bolt) inside a short budget (DEFAULT 10 s), then the
+ *   keyword rules (src/keyword-reader.ts) when they are sure, then Gemini, then a person. The
+ *   result and the log say which reader answered (nvidia, rules, gemini). See
+ *   docs/notes/reader-routing.md for why.
+ * - Safety overrides, whatever a model says: injury/safety or legal words found by the rules set
+ *   those flags (the policy's R11 hands the ticket to a person; no model is called), and
+ *   instructions in the text are flagged, never followed. Money is decided only by the policy.
+ * - When a model's reading and the rules' sure reading differ on reason or condition, it is logged
+ *   as `reader_disagreement` and the model's reading is used.
  * - Rate limits, outages and slow calls are retried with a backoff (Retry-After respected), moving
  *   on to the next model first, inside a time budget that always ends 15 s before the delivery
  *   deadline. Every failed try is logged with the model, the HTTP status and the provider's message.
- * - The same ticket is read once: its first reading is kept in memory and a re-sent ticket gets it
- *   back. A failed call is not a reading, so it is not kept; the next try calls the model again.
+ * - A message is read once: its first reading is kept in memory under the order id and the
+ *   normalized text, so a re-send under a new ticket or request id gets the same reading. A failed
+ *   call is not a reading, so it is not kept; the next try calls the model again.
  */
 import { createHash } from "node:crypto";
 import { readByRules } from "./keyword-reader.js";
@@ -259,31 +266,44 @@ export type WithPersonReason =
   | "unclear_reading"
   | "empty_text";
 
+/** What the reader checked against the rules: a disagreement it logged, and the overrides it applied. */
+export interface ReaderChecks {
+  /** NVIDIA's (or Gemini's) reading and the rules' sure reading differ here; the model's is used. */
+  disagreement?: Partial<Record<"reason" | "condition", { model: string; rules: string }>>;
+  /** Safety overrides applied on top of a model's reading. */
+  overrides?: Array<"injury_or_safety" | "legal_threat" | "contains_instructions">;
+}
+
 export type ReaderResult =
-  /** `reader` is who answered (rules, nvidia, gemini); `model` the model name ("keyword-rules" for rules). */
-  | { outcome: "facts"; facts: TicketFacts; reader: string; model: string; cached: boolean }
+  /** `reader` is who answered (nvidia, rules, gemini); `model` the model name ("keyword-rules" for rules). */
+  | { outcome: "facts"; facts: TicketFacts; reader: string; model: string; cached: boolean; checks?: ReaderChecks }
   | { outcome: "with_person"; reason: WithPersonReason; detail: string; model: string | null; cached: boolean };
 
 export interface ReaderOptions {
   /**
-   * The models, first then fallback; empty when no key is set (every ticket then goes to a
-   * person). After a failed try the next model in the list is tried, wrapping round.
+   * The models in the order tried. Those with provider "nvidia" are tried first, inside their own
+   * short budget; then the keyword rules; then the others (Gemini). Empty when no key is set.
    */
   models: ReaderModel[];
   memory: Memory;
   logger: Logger;
-  /** The most time one reading may take, retries included. DEFAULT 90 s. */
+  /** The most time one reading may take, everything included. DEFAULT 90 s. */
   budgetMs?: number;
   /** The most time one model call may take. DEFAULT 30 s. */
   attemptTimeoutMs?: number;
+  /** NVIDIA's whole share of the budget, so a slow NVIDIA falls back to the rules quickly. DEFAULT 10 s. */
+  nvidiaBudgetMs?: number;
+  /** The most time one NVIDIA call may take. DEFAULT 5 s (both NVIDIA models fit in its budget). */
+  nvidiaAttemptTimeoutMs?: number;
   /**
    * Waits before going back to a model already tried (at least its Retry-After); its length + 1
-   * is the most tries. DEFAULT 2 s, 5 s, 10 s. Moving on to a model not yet tried waits `switchMs`.
+   * is the most tries per stage. DEFAULT 2 s, 5 s, 10 s. Moving on to a model not yet tried waits
+   * `switchMs`.
    */
   backoffMs?: number[];
   /** The wait before trying a model not yet tried. DEFAULT 0.5 s. */
   switchMs?: number;
-  /** Try the keyword rules before any model. DEFAULT true. */
+  /** Use the keyword rules (backup reader and safety overrides). DEFAULT true. */
   rules?: boolean;
   /** Time kept back before the delivery deadline for the rest of the work. DEFAULT 15 s. */
   reserveMs?: number;
@@ -292,14 +312,23 @@ export interface ReaderOptions {
 }
 
 export interface ReadRequest {
-  /** The help desk ticket id, when known. */
+  /** The help desk ticket id, when known (for the logs). */
   ticketId?: string;
+  /**
+   * The order the ticket is about, when known (the order id the ticket names, or the one looked
+   * up). With the normalized text it is the reading's key, so a re-send under a new id reuses it.
+   */
+  orderId?: string;
   text: string;
   /** When the delivery's answer is due (epoch ms). */
   deadlineWallMs?: number;
 }
 
 const RETRIED: ReadonlySet<ModelFailure> = new Set(["rate_limited", "unavailable", "timeout"]);
+
+type StageResult =
+  | { ok: true; facts: TicketFacts; model: ReaderModel }
+  | { ok: false; lastKind?: ModelFailure | "invalid_output"; failures: string[] };
 
 export function createTicketReader(opts: ReaderOptions) {
   const {
@@ -308,6 +337,8 @@ export function createTicketReader(opts: ReaderOptions) {
     logger,
     budgetMs = 90_000,
     attemptTimeoutMs = 30_000,
+    nvidiaBudgetMs = 10_000,
+    nvidiaAttemptTimeoutMs = 5_000,
     backoffMs = [2_000, 5_000, 10_000],
     switchMs = 500,
     rules = true,
@@ -315,6 +346,9 @@ export function createTicketReader(opts: ReaderOptions) {
     now = Date.now,
     sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   } = opts;
+  const nvidia = models.filter((m) => m.provider === "nvidia");
+  const others = models.filter((m) => m.provider !== "nvidia");
+
   /** Models that answered HTTP 404 or 410: skipped for the rest of the run (this process). */
   const gone = new Set<string>();
 
@@ -345,59 +379,44 @@ export function createTicketReader(opts: ReaderOptions) {
     }
   }
 
-  /** One reading: tries the model inside the time budget and checks its answer. */
-  async function readFresh(req: ReadRequest, key: string): Promise<ReaderResult & { attempts: number }> {
-    const started = now();
-    if (!req.text.trim()) return { ...withPerson("empty_text", "the ticket has no text"), attempts: 0 };
-    if (rules) {
-      const byRules = readByRules(req.text);
-      if (byRules.sure) return { outcome: "facts", facts: byRules.facts, reader: "rules", model: "keyword-rules", cached: false, attempts: 0 };
-      logger.event("ticket_reader.rules_unsure", { key, why: byRules.why });
-    }
-    if (models.length === 0) return { ...withPerson("no_model", "neither NVIDIA_API_KEY nor GEMINI_API_KEY is set", null), attempts: 0 };
-
-    const endBy = Math.min(started + budgetMs, req.deadlineWallMs !== undefined ? req.deadlineWallMs - reserveMs : Infinity);
-    let attempts = 0;
-    /** Tries that count toward the limit: a try on a model found gone does not. */
-    let counted = 0;
-    /** The last failed try's kind: a model error, or an invalid answer. */
-    let lastKind: ModelFailure | "invalid_output" | undefined;
+  /**
+   * Tries `stage`'s models in turn until one gives a valid reading or `endBy` comes. A model that
+   * fails with an outage, a rate limit or a timeout may be tried again after a backoff; one that
+   * refuses, answers invalid JSON or is gone is not.
+   */
+  async function runStage(stage: ReaderModel[], text: string, key: string, endBy: number, tryCap: number, count: { attempts: number }): Promise<StageResult> {
     const failures: string[] = [];
-    /** Per model: not before this time (from its last failure's backoff or Retry-After). */
+    let lastKind: ModelFailure | "invalid_output" | undefined;
     const notBefore = new Map<string, number>();
-    /** Models not tried again: a bad request, a refusal or an invalid answer. */
-    const spent = new Set<number>(models.flatMap((m, j) => (gone.has(m.name) ? [j] : [])));
-    if (spent.size === models.length) {
-      return { ...withPerson("model_gone", `every model is gone (HTTP 404/410 earlier): ${[...gone].join(", ")}`, null), attempts: 0 };
-    }
-    let i = models.findIndex((_, j) => !spent.has(j));
-    /** The next model after `i` that is not spent, or undefined. */
+    const spent = new Set<number>(stage.flatMap((m, j) => (gone.has(m.name) ? [j] : [])));
     const nextModel = (from: number) => {
-      for (let k = 1; k <= models.length; k++) {
-        const j = (from + k) % models.length;
+      for (let k = 1; k <= stage.length; k++) {
+        const j = (from + k) % stage.length;
         if (!spent.has(j)) return j;
       }
       return undefined;
     };
+    let i = stage.findIndex((_, j) => !spent.has(j));
+    if (i < 0) return { ok: false, lastKind: stage.length ? "gone" : undefined, failures: stage.map((m) => `${m.name} gone (earlier)`) };
+    let counted = 0;
 
     for (;;) {
       const left = endBy - now();
       if (left < 1_000) {
-        if (!lastKind) return { ...withPerson("no_time", `only ${Math.max(0, left)} ms left before the deadline reserve`), attempts };
         failures.push("out of time");
-        break;
+        return { ok: false, lastKind: lastKind ?? "timeout", failures };
       }
-      const model = models[i]!;
-      attempts++;
+      const model = stage[i]!;
+      count.attempts++;
       counted++;
       let raw: string;
       try {
-        raw = await callOnce(model, req.text, Math.min(attemptTimeoutMs, left));
+        raw = await callOnce(model, text, Math.min(tryCap, left));
       } catch (err) {
         const last = err instanceof ModelCallError ? err : new ModelCallError("unavailable", String((err as Error)?.message ?? err));
         lastKind = last.failure;
         failures.push(`${model.name} ${last.failure}: ${last.message}`);
-        logger.event("ticket_reader.try_failed", { key, attempt: attempts, model: model.name, failure: last.failure, detail: last.message });
+        logger.event("ticket_reader.try_failed", { key, attempt: count.attempts, model: model.name, failure: last.failure, detail: last.message });
         if (last.failure === "gone") {
           gone.add(model.name);
           counted--;
@@ -410,14 +429,14 @@ export function createTicketReader(opts: ReaderOptions) {
           });
         }
         if (!RETRIED.has(last.failure)) spent.add(i);
-        else notBefore.set(model.name, now() + Math.max(backoffMs[Math.min(attempts, backoffMs.length) - 1] ?? 0, last.retryAfterMs ?? 0));
+        else notBefore.set(model.name, now() + Math.max(backoffMs[Math.min(counted, backoffMs.length) - 1] ?? 0, last.retryAfterMs ?? 0));
         const next = nextModel(i);
-        if (next === undefined || counted > backoffMs.length) break;
-        const nextName = models[next]!.name;
+        if (next === undefined || counted > backoffMs.length) return { ok: false, lastKind, failures };
+        const nextName = stage[next]!.name;
         const wait = notBefore.has(nextName) ? Math.max(switchMs, notBefore.get(nextName)! - now()) : switchMs;
         if (now() + wait + 1_000 >= endBy) {
           failures.push(`no time left to wait ${wait} ms for ${nextName}`);
-          break;
+          return { ok: false, lastKind, failures };
         }
         logger.event("ticket_reader.retry", { key, next_model: nextName, wait_ms: wait });
         await sleep(wait);
@@ -428,23 +447,108 @@ export function createTicketReader(opts: ReaderOptions) {
       const parsed = parseJsonAnswer(raw);
       const v: Validation = parsed === undefined ? { ok: false, problems: ["the answer is not JSON"] } : validateFacts(parsed);
       if (!v.ok) {
-        // An invalid answer is a failed try: the next model gets the ticket.
         const detail = v.problems.slice(0, 5).join("; ");
         lastKind = "invalid_output";
         failures.push(`${model.name} invalid_output: ${detail}`);
-        logger.event("ticket_reader.try_failed", { key, attempt: attempts, model: model.name, failure: "invalid_output", detail });
+        logger.event("ticket_reader.try_failed", { key, attempt: count.attempts, model: model.name, failure: "invalid_output", detail });
         spent.add(i);
         const next = nextModel(i);
-        if (next === undefined || counted > backoffMs.length) break;
+        if (next === undefined || counted > backoffMs.length) return { ok: false, lastKind, failures };
         i = next;
         continue;
       }
-      const dropped = dropInventedIdentifiers(v.facts, req.text);
+      const dropped = dropInventedIdentifiers(v.facts, text);
       if (dropped.length) logger.event("ticket_reader.dropped_identifier", { key, fields: dropped });
-      if (!v.facts.clear) return { ...withPerson("unclear_reading", v.facts.unclear_why ?? "the model could not tell", model.name), attempts };
-      return { outcome: "facts", facts: v.facts, reader: model.provider, model: model.name, cached: false, attempts };
+      return { ok: true, facts: v.facts, model };
+    }
+  }
+
+  /**
+   * A model's reading, with the safety overrides from the rules applied (injury/safety and legal
+   * words always count; instructions are always flagged), and any disagreement on reason or
+   * condition with the rules' sure reading logged. The model's reading is otherwise used.
+   */
+  function fromModel(facts: TicketFacts, model: ReaderModel, byRules: ReturnType<typeof readByRules> | undefined, key: string): ReaderResult {
+    const checks: ReaderChecks = {};
+    const ruled = byRules?.sure ? byRules.facts : undefined;
+    if (ruled) {
+      const disagreement: NonNullable<ReaderChecks["disagreement"]> = {};
+      for (const field of ["reason", "condition"] as const) {
+        if (facts[field] !== ruled[field]) disagreement[field] = { model: facts[field], rules: ruled[field] };
+      }
+      if (Object.keys(disagreement).length) {
+        checks.disagreement = disagreement;
+        logger.event("reader_disagreement", { key, reader: model.provider, model: model.name, ...disagreement, used: model.provider });
+      }
+      const overrides: NonNullable<ReaderChecks["overrides"]> = [];
+      for (const flag of ["injury_or_safety", "legal_threat", "contains_instructions"] as const) {
+        if (ruled[flag] && !facts[flag]) {
+          facts = { ...facts, [flag]: true };
+          overrides.push(flag);
+        }
+      }
+      if (overrides.length) {
+        checks.overrides = overrides;
+        logger.event("ticket_reader.safety_override", { key, model: model.name, flags: overrides });
+      }
+    }
+    if (!facts.clear) return withPerson("unclear_reading", facts.unclear_why ?? "the model could not tell", model.name);
+    return { outcome: "facts", facts, reader: model.provider, model: model.name, cached: false, ...(Object.keys(checks).length ? { checks } : {}) };
+  }
+
+  const rulesResult = (facts: TicketFacts): ReaderResult =>
+    facts.clear
+      ? { outcome: "facts", facts, reader: "rules", model: "keyword-rules", cached: false }
+      : withPerson("unclear_reading", facts.unclear_why ?? "the rules could not tell", "keyword-rules");
+
+  /** One reading: NVIDIA (short budget) → rules → Gemini → a person. */
+  async function readFresh(req: ReadRequest, key: string): Promise<ReaderResult & { attempts: number }> {
+    const started = now();
+    const count = { attempts: 0 };
+    const done = (r: ReaderResult) => ({ ...r, attempts: count.attempts });
+    if (!req.text.trim()) return done(withPerson("empty_text", "the ticket has no text"));
+
+    const endBy = Math.min(started + budgetMs, req.deadlineWallMs !== undefined ? req.deadlineWallMs - reserveMs : Infinity);
+    const byRules = rules ? readByRules(req.text) : undefined;
+
+    // Safety override, before any model: injury/safety or legal words → the flags, R11 → a person.
+    if (byRules?.sure && (byRules.facts.injury_or_safety || byRules.facts.legal_threat)) {
+      logger.event("ticket_reader.safety_override", { key, flags: [byRules.facts.injury_or_safety && "injury_or_safety", byRules.facts.legal_threat && "legal_threat"].filter(Boolean), before: "models" });
+      return done(rulesResult(byRules.facts));
+    }
+    if (endBy - now() < 1_000) {
+      if (byRules?.sure) return done(rulesResult(byRules.facts));
+      return done(withPerson("no_time", `only ${Math.max(0, endBy - now())} ms left before the deadline reserve`));
     }
 
+    const failures: string[] = [];
+    let lastKind: ModelFailure | "invalid_output" | undefined;
+
+    // 1. NVIDIA, inside its own short budget.
+    if (nvidia.length) {
+      const r = await runStage(nvidia, req.text, key, Math.min(endBy, now() + nvidiaBudgetMs), Math.min(nvidiaAttemptTimeoutMs, attemptTimeoutMs), count);
+      if (r.ok) return done(fromModel(r.facts, r.model, byRules, key));
+      failures.push(...r.failures);
+      lastKind = r.lastKind ?? lastKind;
+    }
+
+    // 2. The rules, when sure.
+    if (byRules?.sure) {
+      if (nvidia.length) logger.event("ticket_reader.fallback_to_rules", { key, after: failures.slice(-2) });
+      return done(rulesResult(byRules.facts));
+    }
+    if (byRules) logger.event("ticket_reader.rules_unsure", { key, why: byRules.why });
+
+    // 3. Gemini, with what is left.
+    if (others.length) {
+      const r = await runStage(others, req.text, key, endBy, attemptTimeoutMs, count);
+      if (r.ok) return done(fromModel(r.facts, r.model, byRules, key));
+      failures.push(...r.failures);
+      lastKind = r.lastKind ?? lastKind;
+    }
+
+    // 4. A person.
+    if (!models.length) return done(withPerson("no_model", "neither NVIDIA_API_KEY nor GEMINI_API_KEY is set, and the rules are unsure", null));
     const reason: WithPersonReason =
       lastKind === "invalid_output" ? "invalid_output"
       : lastKind === "rate_limited" ? "rate_limited"
@@ -453,7 +557,7 @@ export function createTicketReader(opts: ReaderOptions) {
       : lastKind === "bad_request" ? "model_error"
       : lastKind === "gone" ? "model_gone"
       : "model_unavailable";
-    return { ...withPerson(reason, `${attempts} tries: ${failures.join(" | ")}`, null), attempts };
+    return done(withPerson(reason, `${count.attempts} tries: ${failures.join(" | ")}`, null));
   }
 
   return {
@@ -471,15 +575,16 @@ export function createTicketReader(opts: ReaderOptions) {
           const { attempts: _a, ...result } = r;
           return result;
         },
-        // A reading is kept (facts, or the model's own "unclear"); a failed call is not.
+        // A reading is kept (facts, or an "unclear" reading); a failed call is not.
         (r) => r.outcome === "facts" || r.reason === "unclear_reading",
       );
       const result = { ...answer, cached: repeat };
       if (result.outcome === "facts") {
-        logger.event("ticket_reader.facts", { key, reader: result.reader, model: result.model, cached: repeat, attempts, ms: now() - started });
+        logger.event("ticket_reader.facts", { key, ticket_id: req.ticketId, reader: result.reader, model: result.model, cached: repeat, attempts, ms: now() - started });
       } else {
         logger.event("ticket_reader.with_person", {
           key,
+          ticket_id: req.ticketId,
           reason: result.reason,
           detail: result.detail,
           model: result.model,
@@ -505,8 +610,17 @@ export function parseJsonAnswer(raw: string): unknown {
   }
 }
 
-/** The memory key of a reading: the ticket id (if any) plus a hash of its text. */
-export function readingKey(req: Pick<ReadRequest, "ticketId" | "text">): string {
-  const hash = createHash("sha256").update(req.text).digest("hex").slice(0, 32);
-  return req.ticketId ? `${req.ticketId}:${hash}` : hash;
+/** The customer's text made comparable: Unicode NFKC, lower case, whitespace collapsed, trimmed. */
+export function normalizeText(text: string): string {
+  return text.normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, " ").trim();
+}
+
+/**
+ * The memory key of a reading: the order id (when known) plus a hash of the normalized text. Not
+ * the ticket id or the request id, so the same message re-sent under a new id gets the same reading
+ * ("the same decision when a request is sent again").
+ */
+export function readingKey(req: Pick<ReadRequest, "orderId" | "text">): string {
+  const hash = createHash("sha256").update(normalizeText(req.text)).digest("hex").slice(0, 32);
+  return `${req.orderId?.trim().toLowerCase() || "no-order"}:${hash}`;
 }

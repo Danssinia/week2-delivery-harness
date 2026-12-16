@@ -19,7 +19,7 @@ if (!text) {
 const settings = readerSettings();
 if (!settings.apiKey) console.error("Note: GEMINI_API_KEY is not set, so Gemini is skipped.");
 if (!settings.nvidiaApiKey) console.error("Note: NVIDIA_API_KEY is not set, so NVIDIA is skipped.");
-// HARNESS_READER_SKIP_RULES=1 sends the text straight to the models (to test them).
+// HARNESS_READER_SKIP_RULES=1 turns the rules off (no backup reader, no safety overrides), to test the models alone.
 const skipRules = process.env.HARNESS_READER_SKIP_RULES === "1";
 
 const { logger, events } = memoryLogger();
@@ -29,8 +29,13 @@ const reader = createTicketReader({
   logger,
   budgetMs: settings.budgetMs,
   attemptTimeoutMs: settings.attemptTimeoutMs,
+  nvidiaBudgetMs: settings.nvidiaBudgetMs,
+  nvidiaAttemptTimeoutMs: settings.nvidiaAttemptTimeoutMs,
   rules: !skipRules,
 });
 const started = Date.now();
-const result = await reader.read({ ticketId: "manual-1", text });
-console.log(JSON.stringify({ order: [skipRules ? null : "rules", ...readerModelsFrom(settings).map((m) => `${m.provider}:${m.name}`)].filter(Boolean), seconds: (Date.now() - started) / 1000, events, result }, null, 2));
+const result = await reader.read({ ticketId: "manual-1", orderId: process.env.ORDER_ID, text });
+console.log(JSON.stringify({ order: (() => {
+  const ms = readerModelsFrom(settings).map((m) => `${m.provider}:${m.name}`);
+  return [...ms.filter((m) => m.startsWith("nvidia:")), skipRules ? null : "rules", ...ms.filter((m) => !m.startsWith("nvidia:"))].filter(Boolean);
+})(), seconds: (Date.now() - started) / 1000, events, result }, null, 2));

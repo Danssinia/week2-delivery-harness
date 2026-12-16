@@ -56,7 +56,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
  * Ticket reader settings (ticket 12). Read separately from `loadConfig` so `describe` and the
  * one-off reader script can use them without the relay key.
  *
- * Order: keyword rules → NVIDIA (if its key is set) → Gemini (if its key is set) → a person.
+ * Order: NVIDIA (if its key is set, short budget) → keyword rules → Gemini (if its key is set) → a
+ * person. See docs/notes/reader-routing.md.
  *
  * - NVIDIA_API_KEY (optional): our own build.nvidia.com key. Never written to a file or log.
  * - HARNESS_NVIDIA_MODEL (optional): DEFAULT `nvidia/nemotron-3.5-lightning-30b-a3b`, listed by
@@ -64,6 +65,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
  * - HARNESS_NVIDIA_FALLBACK_MODEL (optional): DEFAULT `nvidia/nemotron-3.5-bolt-e4b`, tried before
  *   Gemini; `none` turns it off.
  * - HARNESS_NVIDIA_THINKING (optional): `off` (DEFAULT) or `on`.
+ * - HARNESS_NVIDIA_BUDGET_MS (optional, default 10000): NVIDIA's whole share of a reading, so a
+ *   slow NVIDIA falls back to the rules quickly.
+ * - HARNESS_NVIDIA_ATTEMPT_MS (optional, default 5000): the most time one NVIDIA call may take.
  * - GEMINI_API_KEY (needed to read tickets): our own free-tier key. Never written to a file or log.
  *   Without it, every ticket goes to a person.
  * - HARNESS_READER_MODEL (optional): the model name. DEFAULT `gemini-3.8-flash`, the latest stable
@@ -90,6 +94,8 @@ export interface ReaderSettings {
   /** NVIDIA's first model, then its fallback (if any). */
   nvidiaModels: string[];
   nvidiaThinkingOff: boolean;
+  nvidiaBudgetMs: number;
+  nvidiaAttemptTimeoutMs: number;
   /** Every model name in the order tried: NVIDIA's two, then Gemini's two. */
   models: string[];
   /** Gemini's first model, then its fallback (if any). */
@@ -117,6 +123,8 @@ export function readerSettings(env: NodeJS.ProcessEnv = process.env): ReaderSett
     nvidiaApiKey: env.NVIDIA_API_KEY?.trim() || undefined,
     nvidiaModel,
     nvidiaModels,
+    nvidiaBudgetMs: ms(env.HARNESS_NVIDIA_BUDGET_MS, 10_000),
+    nvidiaAttemptTimeoutMs: ms(env.HARNESS_NVIDIA_ATTEMPT_MS, 5_000),
     nvidiaThinkingOff: (env.HARNESS_NVIDIA_THINKING?.trim().toLowerCase() || "off") !== "on",
     models: [...nvidiaModels, ...geminiModels],
     geminiModels,

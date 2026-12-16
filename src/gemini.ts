@@ -7,7 +7,9 @@
  *   with mimeType `APPLICATION_JSON` (Google's structured-output page, REST example, checked
  *   Dec 2026). The answer is still checked by the reader.
  * - Thinking at the lowest level the model accepts (`thinkingConfig.thinkingLevel`, DEFAULT
- *   `low`): we only extract facts. No `temperature`: Gemini 3.6+ ignores it (thinking page).
+ *   `low`): we only extract facts. No `temperature`: Google's thinking page says Gemini 3.6+
+ *   ignores it and to remove it, so Gemini has no more deterministic setting. Consistency comes
+ *   from the reader's cache (one reading per order and text).
  * - Errors become ModelCallError with the HTTP status and Google's own message: 429 →
  *   rate_limited, 5xx → unavailable (both with Retry-After / RetryInfo when given), a network
  *   failure → unavailable (with its cause), a blocked or empty answer → refused, 404 or 410 →
