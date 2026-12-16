@@ -172,10 +172,22 @@ export class FakeWorld {
 
     switch (tool) {
       case "helpdesk_get_ticket": {
-        const t = h.tickets[String(args.ticket_id)];
-        if (!t) return okS({ ticket_id: args.ticket_id, ticket: { text: "" }, text: "Too big, want my money back.", replies: [], merged_into: null });
-        // Real shape: routine tickets keep ticket.text empty; the message is in top-level text.
-        return okS({ ticket_id: args.ticket_id, ticket: { text: "", subject: "Return", requester_email: t.email ?? null, status: t.status ?? "open" }, text: t.text, replies: [], merged_into: null });
+        const id = String(args.ticket_id);
+        // An unknown id gets a stock routine ticket (tests that only need some ticket).
+        const t = h.tickets[id] ?? { text: "Too big, want my money back." };
+        // Real shape (Halden run 1): the text at the top and in ticket.text; customer is an id.
+        const o = h.orders.find((x) => x.order_id === t.order_id || (t.email !== undefined && x.email === t.email));
+        const ticket = {
+          id,
+          customer: t.customer ?? o?.customer_id ?? `cust-${id}`,
+          email: t.email ?? "",
+          order_id: t.order_id ?? "",
+          channel: "email",
+          text: t.text,
+          status: t.status ?? "open",
+          ...(t.created_at ? { created_at: t.created_at } : {}),
+        };
+        return okS({ merged_into: "", notes: h.notes.filter((n) => n.ticket_id === id).length, replies: h.replies.filter((r) => r.ticket_id === id).length, text: t.text, ticket, ticket_id: id });
       }
       case "helpdesk_reply":
         h.replies.push({ ticket_id: String(args.ticket_id), text: String(args.text) });
@@ -287,7 +299,8 @@ export interface FakeOrder {
 }
 
 export interface HaldenState {
-  tickets: Record<string, { text: string; email?: string; status?: string }>;
+  /** Tickets as the help desk holds them (`customer` defaults to the order's customer id). */
+  tickets: Record<string, { text: string; email?: string; status?: string; customer?: string; order_id?: string; created_at?: string }>;
   orders: FakeOrder[];
   /** customer id → order ids of their returns in the window. */
   returns: Record<string, string[]>;

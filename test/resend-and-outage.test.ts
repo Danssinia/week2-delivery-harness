@@ -97,6 +97,18 @@ describe("re-sent requests", () => {
     expect(s.h.refunds).toEqual([]);
   });
 
+  it("a ticket handed to a person before the policy, re-sent: same answer, no second note or status call", async () => {
+    const s = setup();
+    s.ticket("T-5", "", E1_ORDER);
+    const first = await s.send("T-5", "HT-10421");
+    expect(first).toMatchObject({ status: "handled", served_by_version: "1.0.0" });
+    const again = await s.send("T-5", "HT-10421", { request_id: "again-T-5", virtual_now: "2026-12-16T01:02:00Z" });
+    expect(again).toMatchObject({ status: "handled", served_by_version: "1.0.0" });
+    expect(String(again.summary)).toMatch(/already handed to a person.*no customer text/);
+    expect(s.world.callsTo("helpdesk_note")).toHaveLength(1);
+    expect(s.world.callsTo("helpdesk_set_status")).toHaveLength(1);
+  });
+
   it("two copies of the same ticket at the same time: one piece of work, one refund", async () => {
     const s = setup();
     s.world.delayMs = 5;

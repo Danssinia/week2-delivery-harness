@@ -30,6 +30,10 @@
  *   gives none). World calls retry 503s with backoff; if the work is not done by then, the answer
  *   is `deferred` and the same work finishes in the background, once. Two deliveries for the same
  *   ticket at once share one piece of work.
+ * - Run-1 fix 3: the policy version (D5) and the day count come from when the ticket opened (the
+ *   help desk's `ticket.created_at`, kept from the first read), not the delivery's virtual_now.
+ *   A ticket handed to a person is stored too: a re-send gets the same answer and version, and no
+ *   call is made again.
  * - Anything the desk cannot settle safely (an order shape it does not understand, a tool it
  *   lacks, a failed call) ends with an internal note and `with_person`. No money moves on a guess.
  * - Replies (Ivy): plain and short, name the rule, sign "Halden Trail Support".
@@ -459,11 +463,21 @@ type ActOutcome = { summary: string; worldStatus: TicketDecisionRecord["status"]
 export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
   const { memory, logger } = opts;
 
-  /** D5: the policy version by when the ticket opened (its virtual_now) against when version 2 went live. */
+  /**
+   * When the ticket opened: the help desk's `ticket.created_at` (run-1 fix 3), stored at the first
+   * read so a re-send (later virtual_now) and a deferred answer see the same time; the delivery's
+   * virtual_now only until the ticket has been read.
+   */
+  function openedAt(d: Delivery): string {
+    const ticketId = typeof d.payload.ticket_id === "string" ? d.payload.ticket_id : "";
+    return memory.get<string>("ticket_opened", runKey(d.run_id, ticketId)) ?? d.virtual_now;
+  }
+
+  /** D5: the policy version by when the ticket opened (its created_at) against when version 2 went live. */
   function policyVersion(d: Delivery): PolicyVersion {
     const lv = liveVersion(memory, runKey(d.run_id, d.product_id));
     if (lv.policy === 2 && lv.sinceVirtual) {
-      const opened = Date.parse(d.virtual_now);
+      const opened = Date.parse(openedAt(d));
       const since = Date.parse(lv.sinceVirtual);
       if (Number.isFinite(opened) && Number.isFinite(since) && opened < since) return 1;
     }
@@ -579,6 +593,8 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
     const { call, shapeGuessed, reason, lineKey, reply, setStatus, note, getOrder, payRefund, payCredit, done } = ops;
 
     let record: TicketDecisionRecord | undefined;
+    /** Where this ticket's decision is stored, once its text is known. */
+    let personKey = runKey(d.run_id, `${ticketId}:person`);
     const store = (r: TicketDecisionRecord, decisionKey: string) => {
       memory.put("ticket_decision", decisionKey, r);
       for (const it of r.items) {
@@ -601,7 +617,27 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
       logger.event("refund_desk_to_person", { ...ctx, why });
       await note("person", `Needs a person: ${why}.${extra ? ` ${extra}` : ""} No money was moved by the refund desk.`);
       await setStatus("with_person");
-      return { status: "handled", summary: `Ticket ${ticketId}: handed to a person (with_person): ${why}. ${done.join(", ")}.` };
+      const summary = `Ticket ${ticketId}: handed to a person (with_person): ${why}. ${done.join(", ")}.`;
+      // Stored like a decision (run-1 fix 3): a re-send reuses it, same version, no call made.
+      const version = policyVersion(d);
+      decidedBy(version);
+      if (!record?.decision) {
+        memory.put("ticket_decision", personKey, {
+          run_id: d.run_id ?? null,
+          ticket_id: ticketId,
+          order_id: payloadOrder ?? null,
+          request_id: d.request_id,
+          served_by_version: d.served_by_version,
+          policy_version: version,
+          decision: null,
+          person_reason: why,
+          items: [],
+          outcome: summary,
+          status: "with_person",
+          decided_at: new Date().toISOString(),
+        } satisfies TicketDecisionRecord);
+      }
+      return { status: "handled", summary };
     }
 
     try {
@@ -609,10 +645,23 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
       const ticketData = await call("helpdesk_get_ticket", { ticket_id: ticketId });
       const ticket: TicketView = readTicket(ticketData, ticketId);
       shapeGuessed("helpdesk_get_ticket", ticket.guesses, ticketData);
-      if (ticket.text.trim() === "") return await toPerson("the ticket has no customer text");
+      // D5 (run-1 fix 3): the ticket's own created_at, kept from the first read.
+      const openedKey = runKey(d.run_id, ticketId);
+      if (!memory.get<string>("ticket_opened", openedKey)) memory.put("ticket_opened", openedKey, ticket.created_at ?? d.virtual_now);
+      const opened = openedAt(d);
 
       const textHash = createHash("sha256").update(normalizeText(ticket.text)).digest("hex").slice(0, 16);
       const decisionKey = runKey(d.run_id, `${ticketId}:${textHash}`);
+      personKey = decisionKey;
+      const earlier = memory.get<TicketDecisionRecord>("ticket_decision", decisionKey);
+      if (earlier && earlier.status === "with_person" && (!earlier.decision || earlier.decision.kind === "hand_to_person")) {
+        // Already handed to a person (before the policy, or by R11): the same answer and version,
+        // no call made again.
+        logger.event("refund_desk_person_reused", { ...ctx, decided_by: earlier.request_id, policy_version: earlier.policy_version });
+        decidedBy(earlier.policy_version);
+        return { status: "handled", summary: `Ticket ${ticketId}: already handed to a person (with_person) by ${earlier.request_id}: ${earlier.person_reason ?? earlier.decision?.reason ?? "see the note"}. Nothing done again.` };
+      }
+      if (ticket.text.trim() === "") return await toPerson("the ticket has no customer text");
       const byOrderKey = (orderId: string) => runKey(d.run_id, `${orderId.replace(/[^a-z0-9]/gi, "").toLowerCase()}:${textHash}`);
       let stored = memory.get<TicketDecisionRecord>("ticket_decision", decisionKey);
       if (!stored?.decision && payloadOrder) {
@@ -655,7 +704,8 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
           order,
           identification: found.identification,
           earlier_returns_90d: 0,
-          virtual_now: d.virtual_now,
+          // Days are counted to when the ticket opened, so a re-send decides the same way.
+          virtual_now: opened,
           settings: policySettings(version),
         };
         const flags = { injury_or_safety: facts.injury_or_safety, legal_threat: facts.legal_threat };

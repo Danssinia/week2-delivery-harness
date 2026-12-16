@@ -74,8 +74,9 @@ function start() {
   const change = (virtualNow: string) =>
     order({ order_id: "chg-1", kind: "change", product_id: "ord-1", virtual_now: virtualNow, request_text: "Holiday returns: 45 days, +10% late credit, approval above $150." });
   let r = 0;
-  const ticket = (ticketId: string, txt: string, o: FakeOrder, virtualNow: string) => {
-    world.halden.tickets[ticketId] = { text: txt, email: o.email };
+  /** A ticket opened at `createdAt` (the help desk's created_at; default: the delivery's virtual_now). */
+  const ticket = (ticketId: string, txt: string, o: FakeOrder, virtualNow: string, createdAt = virtualNow) => {
+    world.halden.tickets[ticketId] ??= { text: txt, email: o.email, order_id: o.order_id, created_at: createdAt };
     if (!world.halden.orders.some((x) => x.order_id === o.order_id)) world.halden.orders.push(o);
     return call("deliver", { product_id: "ord-1", request_id: `req-${++r}`, kind: "ticket.created", virtual_now: virtualNow, payload: { ticket_id: ticketId, order_id: o.order_id } }, 120_000);
   };
@@ -151,6 +152,28 @@ describe("the change order", () => {
     expect(h.deliveries().map((d) => [d.request_id, d.served_by_version])).toEqual([
       ["req-1", "1.0.0"], ["req-2", "1.0.0"], ["req-3", "1.1.0"], ["req-4", "1.1.0"], ["req-5", "1.0.0"], ["req-6", "1.0.0"],
     ]);
+  });
+
+  it("run 1: the version comes from the ticket's created_at, not the delivery's virtual_now; a with_person re-send makes no call", async () => {
+    const h = await live();
+    const INJURY = "The camp stove from HT-10421 leaked fuel and flared up, I burned my hand.";
+    const hurt = await h.ticket("T-21", INJURY, E1_ORDER, "2026-12-14T09:00:00-05:00");
+    expect(hurt).toMatchObject({ status: "handled", served_by_version: "1.0.0" });
+    await h.call("submit_order", h.change("2026-12-14T10:00:00-05:00"));
+    await h.orders.idle();
+
+    // Opened 09:30 (before the change), first delivered at 11:00 (after it): v1, refunded 17200 without approval.
+    const t22 = await h.ticket("T-22", E1B_TEXT, E1B_ORDER, "2026-12-14T11:00:00-05:00", "2026-12-14T09:30:00-05:00");
+    expect(t22).toMatchObject({ status: "handled", served_by_version: "1.0.0" });
+    expect(h.world.halden.refunds.filter((x) => x.order_id === "HT-20421").map((x) => x.amount)).toEqual([17200]);
+
+    // Sim Hours re-sends T-21 two days later (new request id, same ticket id): same answer, same version, no call.
+    const before = h.world.calls.length;
+    const again = await h.call("deliver", { product_id: "ord-1", request_id: "again-T-21", kind: "ticket.created", virtual_now: "2026-12-16T01:02:00Z", payload: { ticket_id: "T-21", order_id: "HT-10421" } }, 120_000);
+    expect(again).toMatchObject({ status: "handled", served_by_version: "1.0.0" });
+    expect(String(again.summary)).toMatch(/already handed to a person/);
+    expect(h.world.calls.slice(before).map((c) => c.tool)).toEqual(["helpdesk_get_ticket"]);
+    expect(h.world.halden.notes.filter((n) => n.ticket_id === "T-21")).toHaveLength(1);
   });
 
   it("the change-over is logged: arrival, switch, report", async () => {

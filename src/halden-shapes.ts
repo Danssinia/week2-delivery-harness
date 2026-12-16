@@ -66,6 +66,8 @@ export interface TicketView {
   requester_email?: string;
   /** Set when the ticket was merged into another. */
   merged_into?: string;
+  /** When the ticket opened (`ticket.created_at`, e.g. "2026-12-14T08:10:00-05:00"): D5 picks the policy version by it. */
+  created_at?: string;
   /** Fields the guide does not name that were missing or read by a likely name. */
   guesses: string[];
 }
@@ -83,6 +85,8 @@ export function readTicket(data: Record<string, unknown>, ticketId: string): Tic
     str(data.requester_email ?? data.customer_email ?? data.email);
   const view: TicketView = { ticket_id: str(data.ticket_id) ?? ticketId, text, guesses: f.guesses };
   if (email && email.includes("@")) view.requester_email = email;
+  const created = str(inner.created_at ?? data.created_at);
+  if (created && Number.isFinite(Date.parse(created))) view.created_at = created;
   const merged = str(data.merged_into);
   if (merged) view.merged_into = merged;
   return view;
