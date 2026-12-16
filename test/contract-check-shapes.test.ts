@@ -181,11 +181,13 @@ describe("3. discovery asks the people view lists, by role", () => {
     const asked = d.calls.filter((c) => c.tool === "ask_person");
     expect(asked.length).toBeGreaterThan(0);
     expect(new Set(asked.map((c) => c.args.persona_id))).toEqual(new Set(["sam"]));
-    // Moved questions no longer start with another person's name.
-    for (const c of asked) expect(String(c.args.question)).not.toMatch(/^(Tom[aá]s|Ivy|Rosa),/);
-    // One point is asked of one person once (D2 and D7 were planned for two people each).
-    const points = d.log.events.filter((e) => e.event === "discovery_qa").map((e) => e.point);
-    expect(points.length).toBe(new Set(points).size);
+    // Questions name nobody, are short, and each is asked of Sam once.
+    for (const c of asked) {
+      expect(String(c.args.question)).not.toMatch(/\b(Tom[aá]s|Ivy|Rosa|Sam)\b/);
+      expect(String(c.args.question).length).toBeLessThanOrEqual(200);
+    }
+    const texts = asked.map((c) => c.args.question);
+    expect(texts.length).toBe(new Set(texts).size);
     // Sam's answer is read from data.answer, so points are answered, not DEFAULT.
     const done = d.log.events.find((e) => e.event === "discovery_done")!;
     expect((done.answered_points as string[]).length).toBeGreaterThan(0);

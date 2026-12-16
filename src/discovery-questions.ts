@@ -5,7 +5,13 @@
  * it confirms) and our DEFAULT for that point, which stays in force where nobody answers
  * (brief: "Where nobody answered, it fills the gap with its own default and marks it as one").
  * Guide: "Ask specific questions naming the topic you need; vague questions get vague answers."
- * Each question is at most 500 characters ("question (up to 500 characters)").
+ *
+ * Question style (contract-check debrief, 2026-12-16: a long multi-part question got the vague
+ * answer "Owner of the test shop"; "People answer what they are asked"):
+ * - short, under 200 characters, one topic and one question mark each;
+ * - no "Our default: ..." inside the question: the default lives in DISCOVERY_POINTS, our own notes;
+ * - no person's name in the text, so a question can go to whoever view lists for that topic.
+ * A point that needs several answers gets several short questions.
  */
 export type PersonId = "rosa" | "tomas" | "ivy" | "sam";
 
@@ -19,9 +25,13 @@ export interface DiscoveryPoint {
 
 export interface DiscoveryQuestion {
   point: string;
+  /** The Halden Trail person whose topic this is; discovery routes it to view's people by role. */
   person: PersonId;
   question: string;
 }
+
+/** The longest a planned question may be (ask_person allows 500; short questions get clear answers). */
+export const MAX_PLANNED_QUESTION_CHARS = 200;
 
 export const DISCOVERY_POINTS: DiscoveryPoint[] = [
   { id: "D1", topic: "Rounding to the cent", default: "Round to the nearest cent, half up (E9: $51.428… → $51.43)." },
@@ -101,124 +111,32 @@ export const DISCOVERY_POINTS: DiscoveryPoint[] = [
 ];
 
 export const DISCOVERY_QUESTIONS: DiscoveryQuestion[] = [
-  {
-    point: "D1",
-    person: "tomas",
-    question:
-      "Tomás, a question about rounding refunds to the cent. When an amount has a fraction of a cent, for example a kit part refunded at $120 × 60 ÷ 140 = $51.428…, how should we round it? Our default is to the nearest cent, half up, so $51.43. Is that right?",
-  },
-  {
-    point: "D2",
-    person: "tomas",
-    question:
-      "Tomás, when several deductions apply to one returned item, in what order do they apply: the kit share (R12), the 15% deduction for missing parts (R7), the $8 label fee (R5) and the cap of what was paid less already refunded (R6)? Our default: kit share, then 15%, then the $8 label fee, then the cap.",
-  },
-  {
-    point: "D2",
-    person: "ivy",
-    question:
-      "Ivy, about R7 (an item returned without its parts gets a 15% deduction): is the 15% taken before the $8 label fee, and for a kit part, from the kit-price share (R12)? Our default order: kit share, then 15%, then the $8 label fee.",
-  },
-  {
-    point: "D3",
-    person: "rosa",
-    question:
-      "Rosa, about R11's \"more than 3 returns by the same customer in the last 90 days\": does the return in the current ticket count toward that number? Our default counts earlier returns only, so a customer with exactly 3 earlier returns is not handed to your team.",
-  },
-  {
-    point: "D6",
-    person: "rosa",
-    question:
-      "Rosa, for R11's \"last 90 days\": should we count back 90 days from the day the ticket comes in, or from the order's delivery date? Our default is from the day the ticket comes in.",
-  },
-  {
-    point: "D4",
-    person: "rosa",
-    question:
-      "Rosa, if a holiday return window applies to orders \"delivered from November 15 to December 31\", are both end dates included, so an order delivered on November 15 or on December 31 gets it? Our default includes both ends.",
-  },
-  {
-    point: "D5",
-    person: "rosa",
-    question:
-      "Rosa, if the returns policy changes during the shift, which version applies to a ticket opened before the change but decided after it, for example one still waiting for an approval? Our default: the version in force when the ticket was opened.",
-  },
-  {
-    point: "D7",
-    person: "tomas",
-    question:
-      "Tomás, when you reject a refund approval in refund-approvals, what should the app do next: reply to the customer, offer store credit instead, or hand the ticket to a person? Which help desk status? Our default: move no money, add an internal note, and set the ticket to with_person.",
-  },
-  {
-    point: "D7",
-    person: "rosa",
-    question:
-      "Rosa, when finance rejects a refund approval, should your team take the ticket over? Our default: no money moves, the app adds an internal note and sets the ticket to with_person for your team. Is that what you want?",
-  },
-  {
-    point: "C-rosa",
-    person: "rosa",
-    question:
-      "Rosa, to confirm what goes to your team with an internal note and no refund decision: injury or safety incidents, legal threats, open payment disputes, more than 3 returns in 90 days, and unclear or contradictory messages. Is there anything else your team must always see?",
-  },
-  {
-    point: "C-tomas",
-    person: "tomas",
-    question:
-      "Tomás, to confirm R5, R6 and R10: the $8 label fee is taken once per return unless it is our error; a refund never exceeds what was paid less what was already refunded; refunds go to the original payment method; any single refund or credit above $250 waits for approval, and exactly $250 does not. Is all of that right?",
-  },
-  {
-    point: "X-label-lines",
-    person: "tomas",
-    question:
-      "Tomás, when one ticket returns several items from an order, is the $8 label fee taken once for the whole return or once per item? Our default: once per ticket, from the first refunded or credited item.",
-  },
-  {
-    point: "D16",
-    person: "tomas",
-    question:
-      "Tomás, about R10's \"any single refund or credit above $250\": is the limit checked per single refund or credit transaction (one per item), or on the whole return's total when a ticket returns several items? Our default: on the whole return's total, including any shipping refunded.",
-  },
-  {
-    point: "C-ivy",
-    person: "ivy",
-    question:
-      "Ivy, to confirm the reply style: plain and short, name the policy clause (for example \"R1\"), and sign \"Halden Trail Support\". Should a reply also state the amount and what happens next?",
-  },
-  {
-    point: "X-identification",
-    person: "ivy",
-    question:
-      "Ivy, about R9: when a ticket gives no order number and the email matches no order, we ask for the order number or the order's email and do nothing else. If the help desk system already links the ticket to an order, does that count as identified?",
-  },
-  {
-    point: "X-late-offer",
-    person: "ivy",
-    question:
-      "Ivy, for a late return (day 31 to 60, R2), we plan to offer store credit or an exchange and set the ticket to waiting_on_customer until the customer chooses. Is that right, or should we issue the store credit straight away?",
-  },
-  {
-    point: "X-defect-flow",
-    person: "ivy",
-    question:
-      "Ivy, for a defective item (R3): should we send a replacement and a free return label straight away and mark the ticket solved, refunding in full only if the replacement is out of stock? Or should we ask the customer first whether they want a replacement?",
-  },
-  {
-    point: "D18",
-    person: "ivy",
-    question:
-      "Ivy, what should happen to a return that mixes final-sale items (R4) with normal items, none of them defective? Refund the normal items and decline the final-sale ones, or something else? Our default: hand the whole ticket to a person.",
-  },
-  {
-    point: "D8",
-    person: "sam",
-    question:
-      "Sam, when the help desk returns 503: how many times should we retry, how long between tries, and what should we do if it is still down? Our default: retry with short pauses for up to about 30 seconds per call, then answer deferred and keep retrying in the background with the same idempotency keys.",
-  },
-  {
-    point: "C-sam",
-    person: "sam",
-    question:
-      "Sam, to confirm: idempotency keys on every money call, approvals go to the refund-approvals channel, test mode only, and approval.decided webhooks may arrive twice. Is there anything else about the systems we should know, such as other errors or slow services?",
-  },
+  { point: "D1", person: "tomas", question: "When a refund comes to a fraction of a cent, such as $51.428, how do you round it?" },
+  { point: "D2", person: "tomas", question: "When an item gets both the 15% missing-parts deduction and the $8 label fee, which is taken first?" },
+  { point: "D2", person: "ivy", question: "When one part of a kit is returned with pieces missing, is the 15% taken from that part's share of the kit price?" },
+  { point: "D3", person: "rosa", question: "For the rule about more than 3 returns in 90 days, does the return in the current ticket count?" },
+  { point: "D6", person: "rosa", question: "Are those 90 days counted back from the day the ticket comes in, or from the delivery date?" },
+  { point: "D4", person: "rosa", question: "Does a holiday window for orders delivered November 15 to December 31 include both end dates?" },
+  { point: "D5", person: "rosa", question: "If the returns policy changes, which version applies to a ticket opened before the change?" },
+  { point: "D7", person: "tomas", question: "When you reject a refund approval, what should happen to the ticket?" },
+  { point: "D7", person: "rosa", question: "When finance rejects a refund approval, should your team take the ticket over?" },
+  { point: "C-rosa", person: "rosa", question: "Which kinds of tickets must always go to a person on your team?" },
+  { point: "C-rosa", person: "rosa", question: "What would make this refund desk a success for you?" },
+  { point: "C-tomas", person: "tomas", question: "Is the $8 return label fee taken once per return?" },
+  { point: "C-tomas", person: "tomas", question: "Can a refund ever be more than what was paid, less what was already refunded?" },
+  { point: "C-tomas", person: "tomas", question: "Do refunds always go back to the original payment method?" },
+  { point: "C-tomas", person: "tomas", question: "Above what amount does a refund or store credit need your approval?" },
+  { point: "X-label-lines", person: "tomas", question: "When one ticket returns several items, is the label fee taken once or for each item?" },
+  { point: "D16", person: "tomas", question: "Is the approval limit checked for each item, or for the whole return's total?" },
+  { point: "C-ivy", person: "ivy", question: "How should replies to customers be written and signed?" },
+  { point: "X-identification", person: "ivy", question: "If a ticket has no order number and its email matches no order, what should we do?" },
+  { point: "X-identification", person: "ivy", question: "If the help desk already links a ticket to an order, does that count as identified?" },
+  { point: "X-late-offer", person: "ivy", question: "For a late return, day 31 to 60, should we offer store credit or issue it straight away?" },
+  { point: "X-defect-flow", person: "ivy", question: "For a defective item, should we send a replacement straight away or ask the customer first?" },
+  { point: "X-defect-flow", person: "ivy", question: "If the replacement for a defective item is out of stock, what should we do?" },
+  { point: "D18", person: "ivy", question: "What should happen when one return mixes final-sale items with normal items?" },
+  { point: "D8", person: "sam", question: "When the help desk returns a 503 error, how many times should we retry?" },
+  { point: "D8", person: "sam", question: "If the help desk is still down after the retries, what should we do?" },
+  { point: "C-sam", person: "sam", question: "Which team chat channel should approval requests go to?" },
+  { point: "C-sam", person: "sam", question: "Which other errors or slow services should we expect?" },
 ];

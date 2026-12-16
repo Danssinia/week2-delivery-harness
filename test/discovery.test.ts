@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe as group, expect, it } from "vitest";
 import { createBuildJob } from "../src/build-job.js";
-import { DISCOVERY_POINTS, DISCOVERY_QUESTIONS } from "../src/discovery-questions.js";
+import { DISCOVERY_POINTS, DISCOVERY_QUESTIONS, MAX_PLANNED_QUESTION_CHARS } from "../src/discovery-questions.js";
 import { createDiscovery, isUsableAnswer, MAX_QUESTION_CHARS, type QaRecord } from "../src/discovery.js";
 import { createFrontDoor } from "../src/front-door.js";
 import { memoryLogger } from "../src/log.js";
@@ -73,6 +73,22 @@ function answerAll(world: FakeWorld) {
 }
 
 group("the question script", () => {
+  it("is short, one topic, no default, no person's name (people answer what they are asked)", () => {
+    for (const { question: q } of DISCOVERY_QUESTIONS) {
+      expect(q.length, q).toBeLessThanOrEqual(MAX_PLANNED_QUESTION_CHARS);
+      expect(q.match(/\?/g)?.length, q).toBe(1); // one question
+      expect(q.trim().endsWith("?"), q).toBe(true);
+      expect(q, q).not.toMatch(/\bour default\b|\bdefault\b|\bwe plan\b|is that right|to confirm/i);
+      expect(q, q).not.toMatch(/\b(Rosa|Tom[aá]s|Ivy|Sam)\b/);
+      expect(q, q).not.toMatch(/\?\s*\S/); // nothing after the question mark
+    }
+    expect(new Set(DISCOVERY_QUESTIONS.map((q) => q.question)).size).toBe(DISCOVERY_QUESTIONS.length);
+  });
+
+  it("keeps our default in our own notes (DISCOVERY_POINTS), one per point", () => {
+    for (const p of DISCOVERY_POINTS) expect(p.default.length).toBeGreaterThan(0);
+  });
+
   it("is data: each question names its person and a known point, and is at most 500 characters", () => {
     const pointIds = new Set(DISCOVERY_POINTS.map((p) => p.id));
     for (const q of DISCOVERY_QUESTIONS) {
@@ -82,11 +98,11 @@ group("the question script", () => {
     }
     // every point is asked at least once, and the list stays well under "Up to 60 questions per order"
     for (const p of DISCOVERY_POINTS) expect(DISCOVERY_QUESTIONS.some((q) => q.point === p.id)).toBe(true);
-    expect(DISCOVERY_QUESTIONS.length).toBeLessThan(30);
+    expect(DISCOVERY_QUESTIONS.length).toBeLessThanOrEqual(30);
   });
 
   it("asks our DEFAULT questions: rounding, rejected approvals (Tomás and Rosa), holiday date ends, R11 counting, 503 retries, approval limit basis (D16), mixed final-sale returns (D18)", () => {
-    const asked = (point: string) => DISCOVERY_QUESTIONS.filter((q) => q.point === point).map((q) => q.person);
+    const asked = (point: string) => [...new Set(DISCOVERY_QUESTIONS.filter((q) => q.point === point).map((q) => q.person))];
     expect(asked("D1")).toEqual(["tomas"]);
     expect(asked("D7").sort()).toEqual(["rosa", "tomas"]);
     expect(asked("D4")).toEqual(["rosa"]);
@@ -147,7 +163,7 @@ group("discovery", () => {
   it("an empty or don't-know answer leaves its point marked DEFAULT in the mold", async () => {
     const h = start();
     h.world.answers.tomas = [
-      ["rounding", ""], // D1: empty
+      ["round it", ""], // D1: empty
       ["*", "Yes, that is right."],
     ];
     h.world.answers.sam = [["*", "I don't know, sorry."]]; // D8 and C-sam: no usable answer

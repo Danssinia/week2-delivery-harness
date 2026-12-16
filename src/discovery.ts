@@ -13,9 +13,8 @@
  *   names the Halden Trail person whose topic it is (rosa: customer operations, tomas: finance,
  *   ivy: support, sam: IT). If that id is not in view, the question goes to the person whose role
  *   covers the topic (a specific role first, then an owner or founder, who covers everything);
- *   if nobody covers it, it is skipped and the point keeps the DEFAULT. A question moved to another
- *   person drops the planned person's name from its start, and one point is asked of one person
- *   only once.
+ *   if nobody covers it, it is skipped and the point keeps the DEFAULT. The same question is asked
+ *   of one person only once. Questions name nobody, so they read right for whoever gets them.
  * - Files (conversations/, kept for Final 3's `conversations/`; practice runs go to
  *   conversations/practice/, git-ignored, see isPracticeRun):
  *     <order_id>.jsonl     one line per question: person, question, answer, times, outcome
@@ -138,14 +137,6 @@ export function personFor(planned: string, people: Person[]): Person | undefined
   return (topic && people.find((p) => topic.test(text(p)))) || people.find((p) => COVERS_ALL.test(text(p)));
 }
 
-/** A planned question moved to someone else: drop the planned person's name from its start. */
-function readdress(question: string, planned: string, to: string): string {
-  if (planned === to) return question;
-  const names: Record<string, string> = { rosa: "Rosa", tomas: "Tom[aá]s", ivy: "Ivy", sam: "Sam" };
-  const re = new RegExp(`^\\s*${names[planned] ?? planned}\\s*,\\s*`, "i");
-  const rest = question.replace(re, "");
-  return rest === question ? question : rest.charAt(0).toUpperCase() + rest.slice(1);
-}
 
 export function renderMold(
   order: { order_id: string; client_name: string; request_text: string },
@@ -229,10 +220,11 @@ export function createDiscovery(opts: DiscoveryOptions): Discover {
           logger.event("discovery_person_missing", { ...ids, person: q.person, point: q.point, note: "nobody covers this topic; DEFAULT kept" });
           continue;
         }
-        if (asked.has(`${to.id}\u0000${q.point}`)) continue;
-        asked.add(`${to.id}\u0000${q.point}`);
+        const once = `${to.id}\u0000${q.question.trim().toLowerCase()}`;
+        if (asked.has(once)) continue;
+        asked.add(once);
         if (to.id !== q.person) logger.event("discovery_rerouted", { ...ids, point: q.point, planned: q.person, to: to.id, role: to.role });
-        queue.push({ point: q.point, person: to.id, question: readdress(q.question, q.person, to.id), source: "script" });
+        queue.push({ point: q.point, person: to.id, question: q.question, source: "script" });
       }
     }
     if (opts.askSuggested ?? true) {
