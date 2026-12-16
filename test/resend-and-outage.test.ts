@@ -209,6 +209,32 @@ describe("help desk 503 outage", () => {
     expect(s.log.events.filter((e) => e.event === "delivery_finished_in_background")).toHaveLength(1);
   });
 
+  it("TK-121 (run 2): helpdesk_get_ticket fails with 'fetch failed' twice → retried, read, refunded; not handed to a person", async () => {
+    const s = setup();
+    s.world.failNetwork.helpdesk_get_ticket = 2;
+    s.ticket("T-21", "I'd like to return the hiking boots from HT-10421 for a refund. Never worn.", E1_ORDER);
+    const r = await s.send("T-21", "HT-10421", {}, Date.now() + 120_000);
+    expect(r.status).toBe("handled");
+    expect(s.world.callsTo("helpdesk_get_ticket")).toHaveLength(3);
+    expect(s.log.events.filter((e) => e.event === "world_retry_network")).toHaveLength(2);
+    expect(s.h.statuses).toEqual([{ ticket_id: "T-21", status: "solved" }]);
+    expect(s.h.refunds).toHaveLength(1);
+  });
+
+  it("TK-122 (run 2): a network outage past the deadline → deferred; finished once in the background, same keys", async () => {
+    const s = setup({ retryPausesMs: [50] });
+    s.ticket("T-22", E1, E1_ORDER);
+    s.world.networkOutage = { prefixes: ["helpdesk_"], untilMs: Date.now() + 1_000 };
+    const r = await s.send("T-22", "HT-10421", {}, Date.now() + 15_400);
+    expect(r.status).toBe("deferred");
+    expect(s.h.notes).toEqual([]);
+    await s.desk.idle();
+    expect(s.h.refunds).toEqual([{ order_id: "HT-10421", line_id: "L1", amount: 17200, key: `${RUN}:T-22:L1:refund` }]);
+    expect(s.h.replies).toHaveLength(1);
+    expect(s.h.statuses).toEqual([{ ticket_id: "T-22", status: "solved" }]);
+    expect(s.log.events.filter((e) => e.event === "delivery_finished_in_background")).toHaveLength(1);
+  });
+
   it("with no deadline on the item, Halden's 120 s is assumed (answered at once when the work is quick)", async () => {
     const s = setup();
     s.ticket("T-1", E1, E1_ORDER);

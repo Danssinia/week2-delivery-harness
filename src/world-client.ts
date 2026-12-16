@@ -9,8 +9,9 @@
  *   takes idempotency_key"). The caller chooses the key (e.g. ticket + line + action), because
  *   only the caller knows what makes two calls "the same"; a mutating call without one is refused
  *   here, before anything is sent.
- * - 503s are retried with short pauses, inside a time budget, with the same arguments (and so the
- *   same idempotency key). Sam: "the help desk sometimes returns 503, so retry."
+ * - 503s and network failures (fetch failed, timeouts, MCP -32001; run 2's TK-121/TK-122) are
+ *   retried with short pauses, inside a time budget, with the same arguments (and so the same
+ *   idempotency key). Sam: "the help desk sometimes returns 503, so retry."
  * - Every reply is unwrapped here, in one place (`parse`): the world answers
  *   `{ok, data, error, grade}` (seen in the factory-contract-check run, 2026-12-16). `ok: false` is
  *   a WorldError with the error's code and message; otherwise the caller gets `data`. App services
@@ -222,6 +223,26 @@ export function is503(err: unknown): boolean {
   return /\bHTTP 503\b|\b503 Service Unavailable\b|\bstatus 503\b|\(503\)/i.test(String(err));
 }
 
+/**
+ * Is this a network failure (no answer from the world at all)? Run 2: TK-121 and TK-122 failed
+ * with `TypeError: fetch failed` after ~10 s and were not retried. A dropped connection, a reset,
+ * a refused or timed-out socket and the MCP SDK's request timeout (-32001) count. Retrying is
+ * safe: the same arguments carry the same idempotency key, so a call that did land is answered
+ * from its first result.
+ */
+export function isNetworkError(err: unknown): boolean {
+  if (err instanceof WorldError) return false;
+  const e = err as { code?: unknown; name?: unknown; cause?: { code?: unknown } } | undefined;
+  if (e?.code === -32001) return true;
+  const codes = [e?.code, e?.cause?.code].filter((c): c is string => typeof c === "string");
+  if (codes.some((c) => /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|UND_ERR_\w+)$/.test(c))) return true;
+  if (e?.name === "AbortError" || e?.name === "TimeoutError") return true;
+  return /fetch failed|socket hang up|network ?error|request timed out|timed? ?out|ECONNRESET|ECONNREFUSED|ETIMEDOUT|terminated|other side closed|MCP error -32001/i.test(String(err));
+}
+
+/** Worth trying again with the same arguments: a 503 or a network failure. */
+export const isRetryable = (err: unknown): boolean => is503(err) || isNetworkError(err);
+
 export interface WorldClientOptions {
   access: WorldAccess;
   connect: (access: WorldAccess) => Promise<WorldConnection>;
@@ -285,9 +306,10 @@ export function createWorldClient(opts: WorldClientOptions): WorldClient {
         } catch (err) {
           const pause = pauses[Math.min(attempts - 1, pauses.length - 1)] ?? 1_000;
           const leftAfterPause = budget - (now() - started) - pause;
-          if (is503(err) && leftAfterPause > 1_000) {
-            logger.event("world_retry_503", { ...opts.context, role: access.role, tool, attempt: attempts, pause_ms: pause });
-            if (!(err instanceof WorldError)) conn = undefined; // transport-level 503: new session
+          if (isRetryable(err) && leftAfterPause > 1_000) {
+            const network = !is503(err);
+            logger.event(network ? "world_retry_network" : "world_retry_503", { ...opts.context, role: access.role, tool, attempt: attempts, pause_ms: pause, ...(network ? { error: String(err).slice(0, 200) } : {}) });
+            if (!(err instanceof WorldError)) conn = undefined; // transport-level trouble: new session
             await new Promise((r) => setTimeout(r, pause));
             continue;
           }

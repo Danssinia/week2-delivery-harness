@@ -41,6 +41,8 @@ export class FakeWorld {
   fail503: Record<string, number> = {};
   /** The next N calls to these tools throw a network error. */
   failNetwork: Record<string, number> = {};
+  /** Until `untilMs` (wall clock), every tool whose name starts with one of `prefixes` throws a network error (run 2: "fetch failed"). */
+  networkOutage: { prefixes: string[]; untilMs: number } | undefined;
   /** Until `untilMs` (wall clock), every tool whose name starts with one of `prefixes` answers 503. */
   outage: { prefixes: string[]; untilMs: number } | undefined;
   /** Tools that answer this error code every time. */
@@ -94,6 +96,9 @@ export class FakeWorld {
     if ((this.failNetwork[tool] ?? 0) > 0) {
       this.failNetwork[tool]!--;
       throw new Error("fetch failed: socket hang up");
+    }
+    if (this.networkOutage && Date.now() < this.networkOutage.untilMs && this.networkOutage.prefixes.some((p) => tool.startsWith(p))) {
+      throw new TypeError("fetch failed");
     }
     const appTool = !FACTORY_ONLY.has(tool);
     if ((this.fail503[tool] ?? 0) > 0) {

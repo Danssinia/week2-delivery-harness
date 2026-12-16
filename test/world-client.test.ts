@@ -6,7 +6,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { afterAll, beforeAll, describe as group, expect, it } from "vitest";
 import { memoryLogger } from "../src/log.js";
 import type { WorldAccess } from "../src/order-flow.js";
-import { connectWorld, createWorldClient, is503, WorldError } from "../src/world-client.js";
+import { connectWorld, createWorldClient, is503, isNetworkError, WorldError } from "../src/world-client.js";
 import { APP_TOKEN, FACTORY_TOKEN, FakeWorld } from "./fake-world.js";
 
 const factory = { role: "factory" as const, mcpUrl: "https://world.example/api/mcp/runs/r1", token: FACTORY_TOKEN };
@@ -193,6 +193,23 @@ group("app service wrapper (Halden run 1 shapes)", () => {
   it("leaves factory replies (no wrapper) as they are", async () => {
     const { parse } = await import("../src/world-client.js");
     expect(parse("report_change_live", raw({ order_id: "halden-change-1", version: "1.1.0", seq: 233 }))).toEqual({ order_id: "halden-change-1", version: "1.1.0", seq: 233 });
+  });
+
+  it("network failures are retryable; world answers are not (run 2)", () => {
+    expect(isNetworkError(new TypeError("fetch failed"))).toBe(true);
+    expect(isNetworkError(Object.assign(new Error("MCP error -32001: Request timed out"), { code: -32001 }))).toBe(true);
+    expect(isNetworkError(Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } }))).toBe(true);
+    expect(isNetworkError(new WorldError("t", "ticket_unknown", "timed out looking"))).toBe(false);
+    expect(isNetworkError(new Error("bad arguments"))).toBe(false);
+  });
+
+  it("retries a network failure with the same idempotency key", async () => {
+    const world = new FakeWorld();
+    world.failNetwork.helpdesk_note = 2;
+    const { c, calls } = client(world, app);
+    await c.call("helpdesk_note", { ticket_id: "TK-1", text: "x" }, { idempotencyKey: "k-1" });
+    expect(world.callsTo("helpdesk_note").map((x) => x.args.idempotency_key)).toEqual(["k-1", "k-1", "k-1"]);
+    expect(calls.at(-1)).toMatchObject({ outcome: "ok", attempts: 3 });
   });
 
   it("retries an in-band outage on the fake world until it ends", async () => {
