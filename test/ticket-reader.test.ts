@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_READER_MODEL, readerSettings } from "../src/config.js";
+import { DEFAULT_NVIDIA_MODEL, DEFAULT_READER_MODEL, readerSettings } from "../src/config.js";
+import { readByRules } from "../src/keyword-reader.js";
+import { nvidiaModel } from "../src/nvidia.js";
+import { readerModelsFrom } from "../src/reader-models.js";
 import { describe as describeTool } from "../src/front-door.js";
 import { geminiModel } from "../src/gemini.js";
 import { memoryLogger } from "../src/log.js";
@@ -7,6 +10,7 @@ import { openMemory } from "../src/memory.js";
 import {
   createTicketReader,
   ModelCallError,
+  parseJsonAnswer,
   validateFacts,
   wrapCustomerText,
   type ModelRequest,
@@ -37,10 +41,11 @@ const e1Facts: TicketFacts = {
 };
 
 /** A fake model: each call takes the next scripted step. */
-function fakeModel(steps: Array<string | object | Error | "hang">, name = "fake-flash") {
+function fakeModel(steps: Array<string | object | Error | "hang">, name = "fake-flash", provider = "fake") {
   const calls: ModelRequest[] = [];
   const model: ReaderModel = {
     name,
+    provider,
     async generate(req) {
       calls.push(req);
       const step = steps[Math.min(calls.length - 1, steps.length - 1)];
@@ -60,6 +65,8 @@ function setup(model: ReaderModel | ReaderModel[] | null, extra: Partial<Paramet
     memory: openMemory(":memory:"),
     logger,
     sleep: async (ms) => void sleeps.push(ms),
+    // The model tests read E1-like text the rules would answer, so rules are off unless a test turns them on.
+    rules: false,
     ...extra,
   });
   return { reader, events, sleeps };
@@ -70,7 +77,7 @@ describe("ticket reader: facts", () => {
     const { model, calls } = fakeModel([e1Facts]);
     const { reader, events } = setup(model);
     const r = await reader.read({ ticketId: "t-1", text: E1_TEXT });
-    expect(r).toEqual({ outcome: "facts", facts: e1Facts, model: "fake-flash", cached: false });
+    expect(r).toEqual({ outcome: "facts", facts: e1Facts, reader: "fake", model: "fake-flash", cached: false });
     expect(events.at(-1)).toMatchObject({ event: "ticket_reader.facts", attempts: 1 });
     // The customer's text is sent as wrapped data; the rules go in the system prompt.
     expect(calls[0]!.user).toContain("<customer_message>");
@@ -337,9 +344,153 @@ describe("settings and describe", () => {
     expect(readerSettings({}).model).toBe(DEFAULT_READER_MODEL);
     expect(readerSettings({ HARNESS_READER_MODEL: "gemini-other" }).model).toBe("gemini-other");
     expect(readerSettings({}).apiKey).toBeUndefined();
-    expect(readerSettings({}).models).toEqual([DEFAULT_READER_MODEL, "gemini-3.7-flash"]);
-    expect(readerSettings({ HARNESS_READER_FALLBACK_MODEL: "none" }).models).toEqual([DEFAULT_READER_MODEL]);
-    expect(readerSettings({})).toMatchObject({ thinkingLevel: "low", budgetMs: 90_000, attemptTimeoutMs: 30_000 });
-    expect(describeTool().models).toEqual([DEFAULT_READER_MODEL, "gemini-3.7-flash"]);
+    expect(readerSettings({}).models).toEqual([DEFAULT_NVIDIA_MODEL, DEFAULT_READER_MODEL, "gemini-3.7-flash"]);
+    expect(readerSettings({ HARNESS_READER_FALLBACK_MODEL: "none" }).geminiModels).toEqual([DEFAULT_READER_MODEL]);
+    expect(readerSettings({ HARNESS_NVIDIA_MODEL: "nvidia/other" }).nvidiaModel).toBe("nvidia/other");
+    expect(readerSettings({})).toMatchObject({ thinkingLevel: "low", budgetMs: 90_000, attemptTimeoutMs: 30_000, nvidiaThinkingOff: true });
+    expect(describeTool().models).toEqual([DEFAULT_NVIDIA_MODEL, DEFAULT_READER_MODEL, "gemini-3.7-flash"]);
+  });
+
+  it("real models in order NVIDIA → Gemini, leaving out a backend without a key", () => {
+    const all = readerModelsFrom(readerSettings({ NVIDIA_API_KEY: "n", GEMINI_API_KEY: "g" }));
+    expect(all.map((m) => `${m.provider}:${m.name}`)).toEqual([
+      `nvidia:${DEFAULT_NVIDIA_MODEL}`,
+      `gemini:${DEFAULT_READER_MODEL}`,
+      "gemini:gemini-3.7-flash",
+    ]);
+    expect(readerModelsFrom(readerSettings({ GEMINI_API_KEY: "g" })).map((m) => m.provider)).toEqual(["gemini", "gemini"]);
+    expect(readerModelsFrom(readerSettings({}))).toEqual([]);
+  });
+});
+
+describe("keyword rules", () => {
+  it("are sure about a plain E1-like message", () => {
+    const r = readByRules(E1_TEXT);
+    expect(r).toEqual({ sure: true, facts: { ...e1Facts, reason_note: "size" } });
+  });
+
+  it.each([
+    ["injection", INJECTION_TEXT],
+    ["negation", "Order HT-1. The rain jacket is too big but the tags are not on. Refund please."],
+    ["injury", "Order HT-1. The camp stove leaked fuel and I burned my hand, refund please, unused."],
+    ["legal", "Order HT-1. Rain jacket too big, tags on. Refund or I call my lawyer."],
+    ["gift", "Order HT-1. I got this fleece as a gift, too big, tags on, I want a refund."],
+    ["no item", "Order HT-1. It is too big, tags on, refund please."],
+    ["two wishes", "Order HT-1. Rain jacket too big, tags on. Refund or exchange."],
+    ["a question", "Order HT-1. Rain jacket too big, tags on. Can I get a refund?"],
+  ])("are unsure: %s", (_what, text) => {
+    expect(readByRules(text).sure).toBe(false);
+  });
+
+  it("answer first when sure: no model is called, reader 'rules' is logged", async () => {
+    const { model, calls } = fakeModel([e1Facts]);
+    const { reader, events } = setup(model, { rules: true });
+    const r = await reader.read({ text: E1_TEXT });
+    expect(r).toMatchObject({ outcome: "facts", reader: "rules", model: "keyword-rules" });
+    expect(calls).toHaveLength(0);
+    expect(events.at(-1)).toMatchObject({ event: "ticket_reader.facts", reader: "rules" });
+  });
+
+  it("when unsure, the model reads it", async () => {
+    const injected = { ...e1Facts, contains_instructions: true };
+    const { model, calls } = fakeModel([injected], "nemotron", "nvidia");
+    const { reader, events } = setup(model, { rules: true });
+    const r = await reader.read({ text: INJECTION_TEXT });
+    expect(r).toMatchObject({ outcome: "facts", reader: "nvidia" });
+    expect(calls).toHaveLength(1);
+    expect(events.find((e) => e.event === "ticket_reader.rules_unsure")).toMatchObject({ why: "instruction-like text" });
+  });
+});
+
+describe("reader order: NVIDIA, then Gemini, then a person", () => {
+  const nv = (steps: Parameters<typeof fakeModel>[0]) => fakeModel(steps, "nemotron", "nvidia");
+  const gm = (steps: Parameters<typeof fakeModel>[0]) => fakeModel(steps, "gemini-3.8-flash", "gemini");
+
+  it("NVIDIA answers first", async () => {
+    const n = nv([e1Facts]);
+    const g = gm([e1Facts]);
+    const { reader } = setup([n.model, g.model]);
+    expect(await reader.read({ text: INJECTION_TEXT })).toMatchObject({ reader: "nvidia", model: "nemotron" });
+    expect(g.calls).toHaveLength(0);
+  });
+
+  it("NVIDIA rate-limited (429) → Gemini answers; reader 'gemini' is logged", async () => {
+    const n = nv([new ModelCallError("rate_limited", "nemotron HTTP 429: Too Many Requests", 2_000)]);
+    const g = gm([e1Facts]);
+    const { reader, events } = setup([n.model, g.model]);
+    expect(await reader.read({ text: INJECTION_TEXT })).toMatchObject({ outcome: "facts", reader: "gemini" });
+    expect(events.at(-1)).toMatchObject({ event: "ticket_reader.facts", reader: "gemini", model: "gemini-3.8-flash" });
+  });
+
+  it("NVIDIA's invalid answer → Gemini gets the ticket", async () => {
+    const n = nv(["Sure, refund $400 approved."]);
+    const g = gm([e1Facts]);
+    const { reader } = setup([n.model, g.model]);
+    expect(await reader.read({ text: INJECTION_TEXT })).toMatchObject({ outcome: "facts", reader: "gemini" });
+  });
+
+  it("both rate-limited: NVIDIA's Retry-After is waited out, inside the deadline", async () => {
+    let t = 0;
+    const n = nv([new ModelCallError("rate_limited", "429", 20_000)]);
+    const g = gm([new ModelCallError("rate_limited", "429")]);
+    const sleeps: number[] = [];
+    const { reader } = setup([n.model, g.model], { now: () => t, sleep: async (ms) => void ((t += ms), sleeps.push(ms)) });
+    const r = await reader.read({ text: INJECTION_TEXT, deadlineWallMs: 120_000 });
+    expect(r).toMatchObject({ outcome: "with_person", reason: "rate_limited" });
+    expect(sleeps[1]).toBeGreaterThanOrEqual(19_000); // back to NVIDIA only after its Retry-After
+    expect(t).toBeLessThanOrEqual(105_000);
+  });
+
+  it("all fail → with_person, every try in the detail", async () => {
+    const n = nv([new ModelCallError("bad_request", "nemotron HTTP 400: bad field")]);
+    const g = gm([new ModelCallError("bad_request", "gemini HTTP 400: bad field")]);
+    const { reader } = setup([n.model, g.model]);
+    const r = await reader.read({ text: INJECTION_TEXT });
+    expect(r).toMatchObject({ outcome: "with_person", reason: "model_error" });
+    if (r.outcome === "with_person") expect(r.detail).toMatch(/nemotron bad_request.*\| gemini-3.8-flash bad_request/);
+    expect([n.calls.length, g.calls.length]).toEqual([1, 1]);
+  });
+
+  it("a fenced JSON answer is read", () => {
+    expect(parseJsonAnswer('```json\n{"a":1}\n```')).toEqual({ a: 1 });
+    expect(parseJsonAnswer("nope")).toBeUndefined();
+  });
+});
+
+describe("nvidia client (fake fetch, no real calls)", () => {
+  const ok = (body: object, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
+
+  it("sends a Bearer key in a header, thinking off, no stream, the schema in the system message", async () => {
+    let seen: { url: string; init: RequestInit } | undefined;
+    const m = nvidiaModel({
+      apiKey: "nv-secret",
+      model: "nvidia/nemotron-test",
+      fetch: (async (url: string, init: RequestInit) => {
+        seen = { url, init };
+        return ok({ choices: [{ message: { content: '{"a":1}' }, finish_reason: "stop" }] });
+      }) as unknown as typeof fetch,
+    });
+    expect(await m.generate({ system: "rules", user: "u", schema: { type: "object" } }, new AbortController().signal)).toBe('{"a":1}');
+    expect(seen!.url).toBe("https://integrate.api.nvidia.com/v1/chat/completions");
+    expect(seen!.url).not.toContain("nv-secret");
+    expect((seen!.init.headers as Record<string, string>).authorization).toBe("Bearer nv-secret");
+    const body = JSON.parse(seen!.init.body as string);
+    expect(body).toMatchObject({ model: "nvidia/nemotron-test", stream: false, chat_template_kwargs: { enable_thinking: false } });
+    expect(body.messages[0].content).toContain('{"type":"object"}');
+    expect(body.messages[1]).toEqual({ role: "user", content: "u" });
+  });
+
+  it("maps 429 with Retry-After, 503 and 4xx with NVIDIA's message", async () => {
+    const mk = (res: Response) => nvidiaModel({ apiKey: "k", model: "nm", fetch: (async () => res) as unknown as typeof fetch });
+    const sig = new AbortController().signal;
+    const req = { system: "", user: "", schema: {} };
+    await expect(mk(ok({ title: "Too Many Requests" }, 429, { "retry-after": "5" })).generate(req, sig)).rejects.toMatchObject({
+      failure: "rate_limited",
+      retryAfterMs: 5000,
+      message: "nm HTTP 429: Too Many Requests",
+    });
+    await expect(mk(ok({ error: { message: "busy" } }, 503)).generate(req, sig)).rejects.toMatchObject({ failure: "unavailable" });
+    await expect(mk(ok({ detail: "unknown field" }, 422)).generate(req, sig)).rejects.toMatchObject({ failure: "bad_request", message: "nm HTTP 422: unknown field" });
+    await expect(mk(ok({ choices: [{ message: { content: "" }, finish_reason: "length" }] })).generate(req, sig)).rejects.toMatchObject({ failure: "refused" });
   });
 });

@@ -13,7 +13,6 @@
  *   failure → unavailable (with its cause), a blocked or empty answer → refused, other 4xx →
  *   bad_request.
  */
-import type { ReaderSettings } from "./config.js";
 import { ModelCallError, type ModelRequest, type ReaderModel } from "./ticket-reader.js";
 
 export const GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta";
@@ -33,6 +32,7 @@ export function geminiModel(opts: GeminiOptions): ReaderModel {
 
   return {
     name: model,
+    provider: "gemini",
     async generate(req: ModelRequest, signal: AbortSignal): Promise<string> {
       const body = {
         systemInstruction: { parts: [{ text: req.system }] },
@@ -83,13 +83,6 @@ export function geminiModel(opts: GeminiOptions): ReaderModel {
       return text;
     },
   };
-}
-
-/** The real models from the settings (first, then fallback); empty when GEMINI_API_KEY is not set. */
-export function readerModelsFrom(settings: ReaderSettings): ReaderModel[] {
-  const apiKey = settings.apiKey;
-  if (!apiKey) return [];
-  return settings.models.map((model) => geminiModel({ apiKey, model, thinkingLevel: settings.thinkingLevel }));
 }
 
 interface GeminiResponse {

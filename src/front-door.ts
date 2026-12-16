@@ -19,7 +19,7 @@ export interface DescribeOutput {
 
 /**
  * Guide: describe → contract_version ("1"), name, version (repo_url, harnesses, models).
- * `models` lists the ticket reader's free models, first then fallback (settings, see config.ts).
+ * `models` lists the ticket reader's free models in the order tried: NVIDIA, then Gemini (config.ts).
  */
 export function describe(models: string[] = readerSettings().models): DescribeOutput {
   return {

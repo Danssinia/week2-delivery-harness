@@ -56,6 +56,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
  * Ticket reader settings (ticket 12). Read separately from `loadConfig` so `describe` and the
  * one-off reader script can use them without the relay key.
  *
+ * Order: keyword rules → NVIDIA (if its key is set) → Gemini (if its key is set) → a person.
+ *
+ * - NVIDIA_API_KEY (optional): our own build.nvidia.com key. Never written to a file or log.
+ * - HARNESS_NVIDIA_MODEL (optional): DEFAULT `nvidia/nemotron-3-nano-30b-a3b`, a current Nemotron
+ *   text model in NVIDIA's API reference (Dec 2026).
+ * - HARNESS_NVIDIA_THINKING (optional): `off` (DEFAULT) or `on`.
  * - GEMINI_API_KEY (needed to read tickets): our own free-tier key. Never written to a file or log.
  *   Without it, every ticket goes to a person.
  * - HARNESS_READER_MODEL (optional): the model name. DEFAULT `gemini-3.8-flash`, the latest stable
@@ -70,12 +76,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
  */
 export const DEFAULT_READER_MODEL = "gemini-3.8-flash";
 export const DEFAULT_READER_FALLBACK_MODEL = "gemini-3.7-flash";
+export const DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3-nano-30b-a3b";
 
 export interface ReaderSettings {
+  /** The Gemini key. */
   apiKey?: string;
-  /** The first model, then the fallback (if any). */
+  nvidiaApiKey?: string;
+  nvidiaModel: string;
+  nvidiaThinkingOff: boolean;
+  /** Every model name in the order tried: NVIDIA, then Gemini first and fallback. */
   models: string[];
-  /** The first model's name. */
+  /** Gemini's first model, then its fallback (if any). */
+  geminiModels: string[];
+  /** Gemini's first model name. */
   model: string;
   thinkingLevel: string;
   budgetMs: number;
@@ -89,10 +102,15 @@ export function readerSettings(env: NodeJS.ProcessEnv = process.env): ReaderSett
   };
   const model = env.HARNESS_READER_MODEL?.trim() || DEFAULT_READER_MODEL;
   const fb = env.HARNESS_READER_FALLBACK_MODEL?.trim() || DEFAULT_READER_FALLBACK_MODEL;
-  const models = fb.toLowerCase() === "none" || fb === model ? [model] : [model, fb];
+  const geminiModels = fb.toLowerCase() === "none" || fb === model ? [model] : [model, fb];
+  const nvidiaModel = env.HARNESS_NVIDIA_MODEL?.trim() || DEFAULT_NVIDIA_MODEL;
   return {
     apiKey: env.GEMINI_API_KEY?.trim() || undefined,
-    models,
+    nvidiaApiKey: env.NVIDIA_API_KEY?.trim() || undefined,
+    nvidiaModel,
+    nvidiaThinkingOff: (env.HARNESS_NVIDIA_THINKING?.trim().toLowerCase() || "off") !== "on",
+    models: [nvidiaModel, ...geminiModels],
+    geminiModels,
     model,
     thinkingLevel: env.HARNESS_READER_THINKING?.trim() || "low",
     budgetMs: ms(env.HARNESS_READER_BUDGET_MS, 90_000),

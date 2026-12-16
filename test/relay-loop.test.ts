@@ -45,7 +45,7 @@ const callItem = (id: string, tool: string, args: Record<string, unknown> = {}) 
 const probeItem = (id: string) => ({ message_id: id, kind: "probe", sent_wall_ms: now() });
 
 const describeOutput = {
-  output: { contract_version: "1", name: "halden-delivery-harness", version: "0.1.0", models: ["gemini-3.8-flash", "gemini-3.7-flash"] },
+  output: { contract_version: "1", name: "halden-delivery-harness", version: "0.1.0", models: ["nvidia/nemotron-3-nano-30b-a3b", "gemini-3.8-flash", "gemini-3.7-flash"] },
 };
 
 group("relay loop", () => {

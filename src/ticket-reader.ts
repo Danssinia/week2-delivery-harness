@@ -10,13 +10,17 @@
  * - Anything short of a clear, valid reading is `with_person` (DEFAULT): the model said it is
  *   unclear, the output was invalid, or the call failed, was rate-limited or ran out of time. The
  *   reason is logged.
- * - Rate limits, outages and slow calls are retried with a backoff (Retry-After respected), first
- *   on the fallback model, inside a time budget that always ends 15 s before the delivery
+ * - Order: keyword rules (src/keyword-reader.ts) when they are sure, then the models in turn:
+ *   NVIDIA Nemotron, then Gemini (src/reader-models.ts), then a person. The result and the log
+ *   say which reader answered (rules, nvidia, gemini).
+ * - Rate limits, outages and slow calls are retried with a backoff (Retry-After respected), moving
+ *   on to the next model first, inside a time budget that always ends 15 s before the delivery
  *   deadline. Every failed try is logged with the model, the HTTP status and the provider's message.
  * - The same ticket is read once: its first reading is kept in memory and a re-sent ticket gets it
  *   back. A failed call is not a reading, so it is not kept; the next try calls the model again.
  */
 import { createHash } from "node:crypto";
+import { readByRules } from "./keyword-reader.js";
 import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
 
@@ -200,6 +204,8 @@ export interface ModelRequest {
 /** A model that answers with text (expected to be JSON). Real: src/gemini.ts. Tests: a fake. */
 export interface ReaderModel {
   readonly name: string;
+  /** Which reader this is in the logs: "nvidia", "gemini", … */
+  readonly provider: string;
   generate(req: ModelRequest, signal: AbortSignal): Promise<string>;
 }
 
@@ -252,8 +258,8 @@ export type WithPersonReason =
   | "empty_text";
 
 export type ReaderResult =
-  /** `model` is the model that answered. */
-  | { outcome: "facts"; facts: TicketFacts; model: string; cached: boolean }
+  /** `reader` is who answered (rules, nvidia, gemini); `model` the model name ("keyword-rules" for rules). */
+  | { outcome: "facts"; facts: TicketFacts; reader: string; model: string; cached: boolean }
   | { outcome: "with_person"; reason: WithPersonReason; detail: string; model: string | null; cached: boolean };
 
 export interface ReaderOptions {
@@ -275,6 +281,8 @@ export interface ReaderOptions {
   backoffMs?: number[];
   /** The wait before trying a model not yet tried. DEFAULT 0.5 s. */
   switchMs?: number;
+  /** Try the keyword rules before any model. DEFAULT true. */
+  rules?: boolean;
   /** Time kept back before the delivery deadline for the rest of the work. DEFAULT 15 s. */
   reserveMs?: number;
   now?: () => number;
@@ -300,6 +308,7 @@ export function createTicketReader(opts: ReaderOptions) {
     attemptTimeoutMs = 30_000,
     backoffMs = [2_000, 5_000, 10_000],
     switchMs = 500,
+    rules = true,
     reserveMs = 15_000,
     now = Date.now,
     sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -335,20 +344,36 @@ export function createTicketReader(opts: ReaderOptions) {
   async function readFresh(req: ReadRequest, key: string): Promise<ReaderResult & { attempts: number }> {
     const started = now();
     if (!req.text.trim()) return { ...withPerson("empty_text", "the ticket has no text"), attempts: 0 };
-    if (models.length === 0) return { ...withPerson("no_model", "GEMINI_API_KEY is not set", null), attempts: 0 };
+    if (rules) {
+      const byRules = readByRules(req.text);
+      if (byRules.sure) return { outcome: "facts", facts: byRules.facts, reader: "rules", model: "keyword-rules", cached: false, attempts: 0 };
+      logger.event("ticket_reader.rules_unsure", { key, why: byRules.why });
+    }
+    if (models.length === 0) return { ...withPerson("no_model", "neither NVIDIA_API_KEY nor GEMINI_API_KEY is set", null), attempts: 0 };
 
     const endBy = Math.min(started + budgetMs, req.deadlineWallMs !== undefined ? req.deadlineWallMs - reserveMs : Infinity);
     let attempts = 0;
     let i = 0;
-    let last: ModelCallError | undefined;
+    /** The last failed try's kind: a model error, or an invalid answer. */
+    let lastKind: ModelFailure | "invalid_output" | undefined;
     const failures: string[] = [];
     /** Per model: not before this time (from its last failure's backoff or Retry-After). */
     const notBefore = new Map<string, number>();
+    /** Models not tried again: a bad request, a refusal or an invalid answer. */
+    const spent = new Set<number>();
+    /** The next model after `i` that is not spent, or undefined. */
+    const nextModel = (from: number) => {
+      for (let k = 1; k <= models.length; k++) {
+        const j = (from + k) % models.length;
+        if (!spent.has(j)) return j;
+      }
+      return undefined;
+    };
 
     for (;;) {
       const left = endBy - now();
       if (left < 1_000) {
-        if (!last) return { ...withPerson("no_time", `only ${Math.max(0, left)} ms left before the deadline reserve`), attempts };
+        if (!lastKind) return { ...withPerson("no_time", `only ${Math.max(0, left)} ms left before the deadline reserve`), attempts };
         failures.push("out of time");
         break;
       }
@@ -358,12 +383,14 @@ export function createTicketReader(opts: ReaderOptions) {
       try {
         raw = await callOnce(model, req.text, Math.min(attemptTimeoutMs, left));
       } catch (err) {
-        last = err instanceof ModelCallError ? err : new ModelCallError("unavailable", String((err as Error)?.message ?? err));
+        const last = err instanceof ModelCallError ? err : new ModelCallError("unavailable", String((err as Error)?.message ?? err));
+        lastKind = last.failure;
         failures.push(`${model.name} ${last.failure}: ${last.message}`);
         logger.event("ticket_reader.try_failed", { key, attempt: attempts, model: model.name, failure: last.failure, detail: last.message });
-        if (!RETRIED.has(last.failure) || attempts > backoffMs.length) break;
-        notBefore.set(model.name, now() + Math.max(backoffMs[attempts - 1]!, last.retryAfterMs ?? 0));
-        const next = (i + 1) % models.length;
+        if (!RETRIED.has(last.failure)) spent.add(i);
+        else notBefore.set(model.name, now() + Math.max(backoffMs[Math.min(attempts, backoffMs.length) - 1] ?? 0, last.retryAfterMs ?? 0));
+        const next = nextModel(i);
+        if (next === undefined || attempts > backoffMs.length) break;
         const nextName = models[next]!.name;
         const wait = notBefore.has(nextName) ? Math.max(switchMs, notBefore.get(nextName)! - now()) : switchMs;
         if (now() + wait + 1_000 >= endBy) {
@@ -376,25 +403,32 @@ export function createTicketReader(opts: ReaderOptions) {
         continue;
       }
 
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        return { ...withPerson("invalid_output", `${model.name}'s answer is not JSON`, model.name), attempts };
+      const parsed = parseJsonAnswer(raw);
+      const v: Validation = parsed === undefined ? { ok: false, problems: ["the answer is not JSON"] } : validateFacts(parsed);
+      if (!v.ok) {
+        // An invalid answer is a failed try: the next model gets the ticket.
+        const detail = v.problems.slice(0, 5).join("; ");
+        lastKind = "invalid_output";
+        failures.push(`${model.name} invalid_output: ${detail}`);
+        logger.event("ticket_reader.try_failed", { key, attempt: attempts, model: model.name, failure: "invalid_output", detail });
+        spent.add(i);
+        const next = nextModel(i);
+        if (next === undefined || attempts > backoffMs.length) break;
+        i = next;
+        continue;
       }
-      const v = validateFacts(parsed);
-      if (!v.ok) return { ...withPerson("invalid_output", v.problems.slice(0, 5).join("; "), model.name), attempts };
       const dropped = dropInventedIdentifiers(v.facts, req.text);
       if (dropped.length) logger.event("ticket_reader.dropped_identifier", { key, fields: dropped });
       if (!v.facts.clear) return { ...withPerson("unclear_reading", v.facts.unclear_why ?? "the model could not tell", model.name), attempts };
-      return { outcome: "facts", facts: v.facts, model: model.name, cached: false, attempts };
+      return { outcome: "facts", facts: v.facts, reader: model.provider, model: model.name, cached: false, attempts };
     }
 
     const reason: WithPersonReason =
-      last!.failure === "rate_limited" ? "rate_limited"
-      : last!.failure === "timeout" ? "timeout"
-      : last!.failure === "refused" ? "model_refused"
-      : last!.failure === "bad_request" ? "model_error"
+      lastKind === "invalid_output" ? "invalid_output"
+      : lastKind === "rate_limited" ? "rate_limited"
+      : lastKind === "timeout" ? "timeout"
+      : lastKind === "refused" ? "model_refused"
+      : lastKind === "bad_request" ? "model_error"
       : "model_unavailable";
     return { ...withPerson(reason, `${attempts} tries: ${failures.join(" | ")}`, null), attempts };
   }
@@ -419,7 +453,7 @@ export function createTicketReader(opts: ReaderOptions) {
       );
       const result = { ...answer, cached: repeat };
       if (result.outcome === "facts") {
-        logger.event("ticket_reader.facts", { key, model: result.model, cached: repeat, attempts, ms: now() - started });
+        logger.event("ticket_reader.facts", { key, reader: result.reader, model: result.model, cached: repeat, attempts, ms: now() - started });
       } else {
         logger.event("ticket_reader.with_person", {
           key,
@@ -437,6 +471,16 @@ export function createTicketReader(opts: ReaderOptions) {
 }
 
 export type TicketReader = ReturnType<typeof createTicketReader>;
+
+/** The model's answer as JSON: plain, or inside a ```json fence. Undefined when it is not JSON. */
+export function parseJsonAnswer(raw: string): unknown {
+  const fenced = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/i.exec(raw);
+  try {
+    return JSON.parse(fenced ? fenced[1]! : raw);
+  } catch {
+    return undefined;
+  }
+}
 
 /** The memory key of a reading: the ticket id (if any) plus a hash of its text. */
 export function readingKey(req: Pick<ReadRequest, "ticketId" | "text">): string {
