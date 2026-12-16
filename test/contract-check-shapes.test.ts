@@ -3,12 +3,12 @@
  * 1. world replies wrapped as {ok, data, error, grade}; 3. discovery asks view's people only;
  * 5. a delivery with payload.repeat_of reuses the original's decision.
  */
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDeliver, type DeliveryHandlers } from "../src/deliver.js";
-import { createDiscovery, peopleFrom, personFor, type Person } from "../src/discovery.js";
+import { createDiscovery, isPracticeRun, peopleFrom, personFor, type Person } from "../src/discovery.js";
 import { memoryLogger } from "../src/log.js";
 import { openMemory } from "../src/memory.js";
 import { createWorldClient, WorldError, type RawToolResult, type WorldConnection } from "../src/world-client.js";
@@ -158,19 +158,19 @@ describe("3. discovery asks the people view lists, by role", () => {
     expect(personFor("sam", [{ id: "kim", name: "Kim", role: "warehouse picker", suggested: [] }])).toBeUndefined();
   });
 
-  function runDiscovery(view: Record<string, unknown>, answers: Record<string, string> = {}) {
+  function runDiscovery(view: Record<string, unknown>, answers: Record<string, string> = {}, orderId = "check-order-1") {
     const dir = mkdtempSync(join(tmpdir(), "harness-conv-"));
     dirs.push(dir);
     const { world, calls, log } = client({
       ask_person: (args: Record<string, unknown>) => ({ ok: true, data: { persona_id: args.persona_id, answer: answers[String(args.persona_id)] ?? "" }, error: null, grade: null }),
     });
     const discover = createDiscovery({ memory: openMemory(":memory:"), logger: log.logger, conversationsDir: dir });
-    const order = { order_id: "check-order-1", kind: "new_product", client_name: "Contract check shop", request_text: "Build an app." } as never;
+    const order = { order_id: orderId, product_id: orderId, kind: "new_product", client_name: "Contract check shop", request_text: "Build an app." } as never;
     return {
       run: () => discover({ order, world, view, clock: { leftMs: () => undefined } }),
       calls,
       log,
-      file: (name: string) => readFileSync(join(dir, name), "utf8"),
+      exists: (name: string) => existsSync(join(dir, name)),
     };
   }
 
@@ -189,6 +189,24 @@ describe("3. discovery asks the people view lists, by role", () => {
     const done = d.log.events.find((e) => e.event === "discovery_done")!;
     expect((done.answered_points as string[]).length).toBeGreaterThan(0);
     expect(d.log.events.some((e) => e.event === "discovery_rerouted" && e.planned === "tomas" && e.to === "sam")).toBe(true);
+  });
+
+  it("practice runs (check scenario or check-* ids) go to conversations/practice/; real products stay in conversations/", async () => {
+    const practice = runDiscovery(REAL_VIEW.data);
+    await practice.run();
+    expect(practice.exists("practice/check-order-1.jsonl")).toBe(true);
+    expect(practice.exists("practice/check-order-1-mold.md")).toBe(true);
+    expect(practice.exists("check-order-1.jsonl")).toBe(false);
+
+    const real = runDiscovery({ scenario: { id: "halden-trail" }, personas: REAL_VIEW.data.personas }, {}, "ord-halden-1");
+    await real.run();
+    expect(real.exists("ord-halden-1.jsonl")).toBe(true);
+    expect(real.exists("practice")).toBe(false);
+
+    expect(isPracticeRun({ order_id: "check-change-1" }, {})).toBe(true);
+    expect(isPracticeRun({ order_id: "ord-1", product_id: "check-order-1" }, {})).toBe(true);
+    expect(isPracticeRun({ order_id: "ord-1" }, { scenario: { id: "factory-contract-check" } })).toBe(true);
+    expect(isPracticeRun({ order_id: "ord-1" }, { scenario: { id: "halden-trail" } })).toBe(false);
   });
 
   it("asks each person's suggested questions from view", async () => {

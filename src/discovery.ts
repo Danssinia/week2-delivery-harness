@@ -16,7 +16,8 @@
  *   if nobody covers it, it is skipped and the point keeps the DEFAULT. A question moved to another
  *   person drops the planned person's name from its start, and one point is asked of one person
  *   only once.
- * - Files (conversations/, kept for Final 3's `conversations/`):
+ * - Files (conversations/, kept for Final 3's `conversations/`; practice runs go to
+ *   conversations/practice/, git-ignored, see isPracticeRun):
  *     <order_id>.jsonl     one line per question: person, question, answer, times, outcome
  *     <order_id>-mold.md   the decisions: each point with its default, the answers, and a status:
  *                          "DEFAULT" (nobody gave a usable answer) or "answered" (to review, ticket 11)
@@ -172,6 +173,21 @@ export function renderMold(
   return lines.join("\n") + "\n";
 }
 
+/** Practice runs' conversations go here, inside the conversations folder (git-ignored). */
+export const PRACTICE_SUBDIR = "practice";
+
+/**
+ * A practice run, not a real product: the factory-contract-check scenario (its view's scenario id)
+ * or a product id like `check-*`. Its Q&A goes to conversations/practice/, which git ignores; a
+ * real product's (Halden Trail, Friday's client) stays in conversations/ and is committed for
+ * Final 3.
+ */
+export function isPracticeRun(order: { order_id: string; product_id?: string }, view: Record<string, unknown>): boolean {
+  const scenario = view.scenario as { id?: unknown } | undefined;
+  if (scenario?.id === "factory-contract-check") return true;
+  return [order.order_id, order.product_id].some((id) => typeof id === "string" && id.startsWith("check-"));
+}
+
 export interface DiscoveryOptions {
   memory: Memory;
   logger: Logger;
@@ -190,10 +206,11 @@ export function createDiscovery(opts: DiscoveryOptions): Discover {
 
   return async ({ order, world, view, clock }) => {
     const ids = { order_id: order.order_id };
-    mkdirSync(opts.conversationsDir, { recursive: true });
+    const dir = isPracticeRun(order, view) ? join(opts.conversationsDir, PRACTICE_SUBDIR) : opts.conversationsDir;
+    mkdirSync(dir, { recursive: true });
     const safeId = order.order_id.replace(/[^A-Za-z0-9_.-]/g, "_");
-    const logFile = join(opts.conversationsDir, `${safeId}.jsonl`);
-    const moldFile = join(opts.conversationsDir, `${safeId}-mold.md`);
+    const logFile = join(dir, `${safeId}.jsonl`);
+    const moldFile = join(dir, `${safeId}-mold.md`);
 
     const people = peopleFrom(view);
     const suggested = (people ?? []).flatMap((p) => p.suggested.map((q) => ({ person: p.id, question: q })));

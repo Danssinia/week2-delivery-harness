@@ -20,3 +20,7 @@ dist/
 data/
 logs/
 *.log
+
+# Practice runs' conversations (factory-contract-check, product ids check-*). Real products'
+# conversations/ are committed: Final 3 needs them.
+conversations/practice/
