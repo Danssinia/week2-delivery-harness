@@ -163,16 +163,6 @@ group("build job", () => {
     expect(h.log.events.some((e) => e.event === "expires_at_ignored")).toBe(true);
     expect(h.world.callsTo("mark_build_complete")).toHaveLength(1);
   });
-
-  it("a change order makes no world call yet (ticket 18) and says so", async () => {
-    const h = start();
-    await h.call("submit_order", order({ order_id: "chg-1", kind: "change", product_id: "ord-1" }));
-    await h.orders.idle();
-    expect(h.world.calls).toEqual([]);
-    expect(await h.call("order_status", { order_id: "chg-1" })).toMatchObject({
-      output: { state: "failed", note: expect.stringContaining("ticket 18") },
-    });
-  });
 });
 
 group("tokens", () => {

@@ -45,7 +45,7 @@ import { createHash } from "node:crypto";
 import type { Delivery, DeliveryHandlers, DeliveryTools, HandlerResult, WorldCallRecord } from "./deliver.js";
 import { ArgsMismatch, fitArgs, readOrder, readOrderIds, readReturnsCount, readTicket, type OrderView, type TicketView } from "./halden-shapes.js";
 import { matchLines } from "./line-match.js";
-import { liveVersion } from "./live-version.js";
+import { liveVersion, releaseFor } from "./live-version.js";
 import { maskSecrets } from "./log.js";
 import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
@@ -544,11 +544,22 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
     }
     return {
       status: "deferred",
+      served_by_version: releaseFor(liveVersion(memory, runKey(d.run_id, d.product_id)), policyVersion(d)),
       summary: `Ticket ${ticketId}: not finished ${Math.round(marginMs / 1000)} s before the deadline (the help desk or a model is slow or unavailable). The work goes on in the background with the same idempotency keys and finishes once; nothing is done twice.`,
     };
   }
 
+  /**
+   * Ticket 18: `served_by_version` names the release whose policy decided the ticket: "1.0.0" for
+   * version 1 (a ticket opened before the change, even if served after it), "1.1.0" for version 2.
+   */
   async function processTicket(d: Delivery, t: DeliveryTools): Promise<HandlerResult> {
+    let decidedBy: PolicyVersion | undefined;
+    const r = await decideAndAct(d, t, (v) => (decidedBy = v));
+    return { ...r, served_by_version: releaseFor(liveVersion(memory, runKey(d.run_id, d.product_id)), decidedBy ?? policyVersion(d)) };
+  }
+
+  async function decideAndAct(d: Delivery, t: DeliveryTools, decidedBy: (v: PolicyVersion) => void): Promise<HandlerResult> {
     const ticketId = d.payload.ticket_id as string;
     const payloadOrder = typeof d.payload.order_id === "string" && d.payload.order_id !== "" ? d.payload.order_id : undefined;
 
@@ -689,6 +700,7 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
         logger.event("refund_desk_decision", { ...ctx, order_id: record.order_id, kind: decision.kind, total_cents: decision.total_cents, lines: decision.lines, rules: decision.rules, defaults: decision.defaults, policy_version: version, notes, instructions_ignored: instructions });
       }
 
+      decidedBy(decision.policy_version);
       // 5. Act. On Halden Trail's error R5 refunds the shipping fee: without a known fee, a person decides.
       if (order && !order.shipping_known && decision.label === "free") {
         return await toPerson("the order gives no shipping fee, and R5 refunds it on our error");

@@ -6,13 +6,22 @@
 
 **Blocked by:** 03, 10, 14, 15
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A change order → `accepted`, version 2 live, `report_change_live` called once with "1.1.0".
-- [ ] E1-like ticket after the change → approval requested for 17200, `deferred`, `served_by_version` "1.1.0".
-- [ ] E3-like ticket after the change → offer of 16720 credit or an exchange.
-- [ ] A ticket opened before the change keeps version 1, even if its approval arrives after.
-- [ ] The change-over is logged: order arrival, switch time, which deliveries each version served.
-- [ ] Write `docs/explain/5-change-order.md`: at most 15 lines, beginner English, ending with 3 sentences to say at standup.
+- [x] A change order → `accepted`, version 2 live, `report_change_live` called once with "1.1.0".
+- [x] E1-like ticket after the change → approval requested for 17200, `deferred`, `served_by_version` "1.1.0".
+- [x] E3-like ticket after the change → offer of 16720 credit or an exchange.
+- [x] A ticket opened before the change keeps version 1, even if its approval arrives after.
+- [x] The change-over is logged: order arrival, switch time, which deliveries each version served.
+- [x] Write `docs/explain/5-change-order.md`: at most 15 lines, beginner English, ending with 3 sentences to say at standup.
 
 **How to test:** Seam 1: deliveries before and after a change order, checking amounts, approval path and `served_by_version`.
+
+## Comments
+
+Done (2026-12-16): `src/change-order.ts` (switch + report), wired through `src/build-job.ts` (a `change` order runs the change job; after mark_build_complete it records `build_marked` and never switches back from v2) and `src/order-flow.ts` (a synthetic Check-contract world still switches). Tests: `test/change-order.test.ts`. Notes: `docs/notes/change-order.md`.
+
+- The switch is one memory write made before `submit_order` answers: release "1.1.0", policy 2, `sinceVirtual` = the change order's `virtual_now`, `previous` = the release it replaced.
+- `report_change_live {order_id, version: "1.1.0"}` right after, factory token; on `build_not_complete` it waits for our `build_marked` and retries (up to 20 min). A failed report leaves v2 live and marks the order `failed` with a note.
+- `served_by_version` is now the release that decided the ticket (`releaseFor`): a ticket opened before the change answers "1.0.0" even when served or re-sent after it.
+- Logged: `change_over`, `change_reported_live`, `change_report_retry`, `live_version_kept`.

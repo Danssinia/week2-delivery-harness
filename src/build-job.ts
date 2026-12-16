@@ -11,9 +11,12 @@
  * - mark_build_complete: `version` "1.0.0" (DEFAULT), `product_id` set explicitly, no
  *   `webhook_url` and no `endpoints` (relay), `notes`. Guide: "A second call returns the first
  *   result", so a retry after a lost answer is harmless.
- * - A change order is ticket 18; until then it ends `failed` with a note.
+ * - A change order runs src/change-order.ts (ticket 18): the settings switch, then report_change_live.
+ * - After mark_build_complete, `build_marked` is recorded (report_change_live waits for it), and
+ *   the live version is set to "1.0.0" unless a change order already made version 2 live.
  */
-import { setLiveVersion } from "./live-version.js";
+import { BUILD_MARKED, createChangeJob } from "./change-order.js";
+import { liveVersion, setLiveVersion } from "./live-version.js";
 import { samplePracticeShapes } from "./practice-samples.js";
 import { runKey } from "./run-scope.js";
 import type { Logger } from "./log.js";
@@ -92,12 +95,11 @@ function policyReadArgs(entry: unknown, schema: Record<string, unknown> | undefi
 export function createBuildJob(opts: BuildJobOptions): BuildJob {
   const { memory, logger, connect } = opts;
   const now = opts.now ?? Date.now;
+  const changeJob = createChangeJob({ memory, logger, connect, retryPausesMs: opts.retryPausesMs });
 
-  return async ({ order, factory, setState }) => {
-    if (order.kind === "change") {
-      setState("failed", { stage: "change", note: "change orders are not implemented yet (ticket 18)" });
-      return;
-    }
+  return async (ctx) => {
+    if (ctx.order.kind === "change") return changeJob(ctx);
+    const { order, factory, setState } = ctx;
     const ids = { order_id: order.order_id, run_id: order.run_id };
     const productScope = runKey(order.run_id, order.product_id);
     const world = createWorldClient({ access: factory, connect, logger, context: ids, retryPausesMs: opts.retryPausesMs, now });
@@ -195,7 +197,10 @@ export function createBuildJob(opts: BuildJobOptions): BuildJob {
       logger.event("build_marked_complete", { ...ids, result: marked });
 
       const version = typeof marked.version === "string" ? marked.version : RELEASE_VERSION;
-      setLiveVersion(memory, { version, policy: 1 }, productScope);
+      memory.put(BUILD_MARKED, productScope, { order_id: order.order_id, version, seq: marked.seq ?? null, at: new Date().toISOString() });
+      // A change order that arrived during the build already made version 2 live: keep it.
+      if (liveVersion(memory, productScope).policy === 2) logger.event("live_version_kept", { ...ids, note: "a change order is already live; mark_build_complete does not switch back" });
+      else setLiveVersion(memory, { version, policy: 1 }, productScope);
       setState("live", { stage: "shift", release: version, note: `mark_build_complete seq ${String(marked.seq ?? "?")}` });
     } catch (err) {
       const note = err instanceof OutOfTime ? err.message : `build failed: ${String(err).slice(0, 300)}`;

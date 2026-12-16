@@ -46,6 +46,7 @@ export class FakeWorld {
   /** Halden Trail's help desk and payments (see HaldenState). */
   halden: HaldenState = emptyHalden();
   private marked: Record<string, unknown> | undefined;
+  private changes = new Map<string, Record<string, unknown>>();
   private seq = 0;
   connections = 0;
 
@@ -63,6 +64,10 @@ export class FakeWorld {
         { name: "policy_list", inputSchema: { type: "object", properties: {} } },
         { name: "policy_read", inputSchema: { type: "object", properties: { policy_id: {} }, required: ["policy_id"] } },
         { name: "mark_build_complete", inputSchema: { type: "object", properties: { order_id: {}, release: {} } } },
+        {
+          name: "report_change_live",
+          inputSchema: { type: "object", properties: { order_id: { type: "string" }, version: { type: "string" }, commit_sha: { type: "string" }, endpoints: { type: "object" } }, required: ["order_id", "version"] },
+        },
         ...HALDEN_SCHEMAS,
       ],
       close: async () => {},
@@ -122,6 +127,12 @@ export class FakeWorld {
           return ok(this.marked);
         }
         return ok({ ...this.marked, repeat: true });
+      }
+      case "report_change_live": {
+        // Guide: "Returns build_not_complete if called before mark_build_complete."
+        if (!this.marked) return err("build_not_complete", "the build is not marked complete yet");
+        if (!this.changes.has(String(args.order_id))) this.changes.set(String(args.order_id), { order_id: args.order_id, version: args.version, seq: ++this.seq });
+        return ok(this.changes.get(String(args.order_id))!);
       }
       default: {
         const h = this.haldenTool(tool, args);

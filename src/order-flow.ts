@@ -21,6 +21,7 @@
  * - Guard (guide): "during Check contract, world.mcp_url is synthetic, so guard background world
  *   calls on mcp_url.startswith("https://")". A non-https order never reaches the build job.
  */
+import { switchToChange } from "./change-order.js";
 import { ToolError, type ToolHandler } from "./front-door.js";
 import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
@@ -221,6 +222,8 @@ export function createOrderFlow(opts: OrderFlowOptions) {
       });
 
       if (synthetic) {
+        // A change on a synthetic world still switches the settings (no world call).
+        if (order.kind === "change") switchToChange(memory, logger, order);
         setState(order.run_id, order.order_id, "live", {
           release: SYNTHETIC_RELEASE[order.kind],
           note: "synthetic world (Check contract): background world calls skipped",

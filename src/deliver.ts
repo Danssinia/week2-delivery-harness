@@ -18,7 +18,8 @@
  *   the same run only. If it is unknown there, the delivery is served as new.
  * - Routing by kind: `ticket.created` → the ticket handler; `schedule.<name>` → the schedule
  *   handler. The real handlers are the refund desk's (src/refund-desk.ts).
- * - `served_by_version` is the live version when the delivery is taken (src/live-version.ts).
+ * - `served_by_version` is the live version when the delivery is taken (src/live-version.ts), unless
+ *   the handler says which release decided it (a ticket opened before the change order: "1.0.0").
  * - One delivery record per delivery served, in the shape Final 3's `deliveries/` needs ("each
  *   delivery your harness served, with its request id, the version that served it, its status and
  *   its time"), plus the world calls it made.
@@ -64,6 +65,8 @@ export interface DeliveryTools {
 export interface HandlerResult {
   status: DeliveryStatus;
   summary: string;
+  /** The release that decided it (ticket 18), when not the live one (a ticket opened before the change). */
+  served_by_version?: string;
 }
 
 export interface DeliveryHandlers {
@@ -155,12 +158,13 @@ export function createDeliver(opts: DeliverOptions): ToolHandler {
     }
 
     const summary = shorten(result.summary);
+    const servedBy = result.served_by_version ?? served_by_version;
     const record: DeliveryRecord = {
       run_id: ctx.runId ?? null,
       request_id: requestId,
       product_id: d.product_id,
       kind: d.kind,
-      served_by_version,
+      served_by_version: servedBy,
       status: result.status,
       time: new Date().toISOString(),
       virtual_now: d.virtual_now,
@@ -171,7 +175,7 @@ export function createDeliver(opts: DeliverOptions): ToolHandler {
     };
     logger.delivery(record as unknown as Record<string, unknown>);
 
-    return { request_id: requestId, status: result.status, served_by_version, summary };
+    return { request_id: requestId, status: result.status, served_by_version: servedBy, summary };
   }
 
   /** A re-send (payload.repeat_of): the original's decision under the new request_id. */
