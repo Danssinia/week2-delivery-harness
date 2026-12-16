@@ -33,6 +33,8 @@ export function describe(models: string[] = readerSettings().models): DescribeOu
 /** What a tool knows about the inbox item that carried the call. */
 export interface CallContext {
   messageId?: string;
+  /** The Sim Hours run of the inbox item (its top-level run_id). Repeats are detected per run. */
+  runId?: string;
   /** When the answer is due (epoch ms), if the item says. */
   deadlineWallMs?: number;
 }

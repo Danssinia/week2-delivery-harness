@@ -10,8 +10,11 @@
  *
  * - `submit_order` only checks and records the order, then answers. The work runs in the
  *   background (the build job), so the answer comes back in well under 10 s.
- * - "The same order_id twice is one order": the first answer is stored in memory and a repeat
- *   gets it back without starting anything.
+ * - "The same order_id twice is one order", within one run: the first answer is stored in memory
+ *   under run_id + order_id, and a repeat in the same run gets it back without starting anything.
+ *   A new run with the same order_id is a new order (src/run-scope.ts).
+ * - Order records, tokens and the app client are kept per run. `order_status` finds the order by
+ *   the item's run_id (CallContext.runId), else by the run that last sent that order_id.
  * - The two world tokens are stored apart: the factory token per order (for the harness), the
  *   app token per product (for the refund desk). `appAccess` is the only way to the app token,
  *   and it never hands out the factory token.
@@ -21,6 +24,7 @@
 import { ToolError, type ToolHandler } from "./front-door.js";
 import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
+import { runKey } from "./run-scope.js";
 import { createWorldClient, type WorldClient, type WorldConnection } from "./world-client.js";
 
 export const ORDER_STATES = ["queued", "discovering", "building", "testing", "deploying", "live", "failed"] as const;
@@ -137,14 +141,17 @@ export function createOrderFlow(opts: OrderFlowOptions) {
   const jobs = new Set<Promise<void>>();
   const appClients = new Map<string, { token: string; client: WorldClient }>();
 
-  const loadOrder = (orderId: string) => memory.get<OrderRecord>("order", orderId);
+  const loadOrder = (runId: string, orderId: string) => memory.get<OrderRecord>("order", runKey(runId, orderId));
+  /** The run that last sent this order_id (for order_status without a run_id). */
+  const latestRun = (orderId: string) => memory.get<string>("order_latest_run", orderId);
+  const latestProductRun = (productId: string) => memory.get<string>("product_latest_run", productId);
 
-  const setState = (orderId: string, state: OrderState, update: StatusUpdate = {}) => {
-    const order = loadOrder(orderId);
+  const setState = (runId: string, orderId: string, state: OrderState, update: StatusUpdate = {}) => {
+    const order = loadOrder(runId, orderId);
     if (!order) return;
     const next: OrderRecord = { ...order, state, ...update };
-    memory.put("order", orderId, next);
-    logger.event("order_state", { order_id: orderId, state, ...update });
+    memory.put("order", runKey(runId, orderId), next);
+    logger.event("order_state", { order_id: orderId, run_id: runId, state, ...update });
   };
 
   const startJob = (order: OrderRecord, factory: WorldAccess) => {
@@ -153,11 +160,11 @@ export function createOrderFlow(opts: OrderFlowOptions) {
         await buildJob({
           order: Object.freeze({ ...order }),
           factory,
-          setState: (state, update) => setState(order.order_id, state, update),
+          setState: (state, update) => setState(order.run_id, order.order_id, state, update),
         });
       } catch (err) {
-        logger.event("order_job_failed", { order_id: order.order_id, error: String(err) });
-        setState(order.order_id, "failed", { note: `background job failed: ${String(err).slice(0, 300)}` });
+        logger.event("order_job_failed", { order_id: order.order_id, run_id: order.run_id, error: String(err) });
+        setState(order.run_id, order.order_id, "failed", { note: `background job failed: ${String(err).slice(0, 300)}` });
       }
     })();
     jobs.add(job);
@@ -174,9 +181,11 @@ export function createOrderFlow(opts: OrderFlowOptions) {
     }
     const { order: fields, world } = checked;
 
-    const { answer, repeat } = await memory.once("order_id", fields.order_id, async () => {
+    const { answer, repeat } = await memory.once("order_id", runKey(fields.run_id, fields.order_id), async () => {
       const order: OrderRecord = { ...fields, received_at: new Date().toISOString(), state: "queued" };
-      memory.put("order", order.order_id, order);
+      memory.put("order", runKey(order.run_id, order.order_id), order);
+      memory.put("order_latest_run", order.order_id, order.run_id);
+      memory.put("product_latest_run", order.product_id, order.run_id);
 
       // The two tokens, stored apart (never in the order record and never logged).
       const factory: WorldAccess = {
@@ -185,7 +194,7 @@ export function createOrderFlow(opts: OrderFlowOptions) {
         token: str(world.factory_token) ?? "",
         expiresAt: order.expires_at,
       };
-      memory.put("world_access.factory", order.order_id, factory);
+      memory.put("world_access.factory", runKey(order.run_id, order.order_id), factory);
       if (str(world.app_token)) {
         const app: WorldAccess = {
           role: "app",
@@ -193,7 +202,7 @@ export function createOrderFlow(opts: OrderFlowOptions) {
           token: world.app_token as string,
           expiresAt: order.expires_at,
         };
-        memory.put("world_access.app", order.product_id, app);
+        memory.put("world_access.app", runKey(order.run_id, order.product_id), app);
       }
 
       const synthetic = !order.mcp_url.startsWith("https://");
@@ -212,7 +221,7 @@ export function createOrderFlow(opts: OrderFlowOptions) {
       });
 
       if (synthetic) {
-        setState(order.order_id, "live", {
+        setState(order.run_id, order.order_id, "live", {
           release: SYNTHETIC_RELEASE[order.kind],
           note: "synthetic world (Check contract): background world calls skipped",
         });
@@ -227,14 +236,17 @@ export function createOrderFlow(opts: OrderFlowOptions) {
       return { accepted: true, product_id: order.product_id, message };
     });
 
-    if (repeat) logger.event("order_repeat", { order_id: fields.order_id, note: "same order_id: first answer returned, nothing started" });
+    if (repeat) {
+      logger.event("order_repeat", { order_id: fields.order_id, run_id: fields.run_id, note: "same run_id + order_id: first answer returned, nothing started" });
+    }
     return answer;
   };
 
-  const orderStatus: ToolHandler = async (args) => {
+  const orderStatus: ToolHandler = async (args, ctx) => {
     const orderId = str(args.order_id);
     if (!orderId) throw new ToolError("invalid_arguments", "order_id must be a string");
-    const order = loadOrder(orderId);
+    const runId = ctx?.runId ?? str(args.run_id) ?? latestRun(orderId);
+    const order = runId ? loadOrder(runId, orderId) : undefined;
     if (!order) throw new ToolError("unknown_order", `No order with order_id ${JSON.stringify(orderId)}`);
     const out: Record<string, unknown> = { state: order.state };
     if (order.stage !== undefined) out.stage = order.stage;
@@ -246,21 +258,22 @@ export function createOrderFlow(opts: OrderFlowOptions) {
   return {
     tools: { submit_order: submitOrder, order_status: orderStatus } satisfies Record<string, ToolHandler>,
     /** The refund desk's door to the live services: the app token only. */
-    appAccess(productId: string): WorldAccess | undefined {
-      const access = memory.get<WorldAccess>("world_access.app", productId);
+    appAccess(productId: string, runId: string | undefined = latestProductRun(productId)): WorldAccess | undefined {
+      const access = runId ? memory.get<WorldAccess>("world_access.app", runKey(runId, productId)) : undefined;
       return access?.role === "app" ? access : undefined;
     },
     /**
      * The refund desk's world client: built from the app token only, one per product. There is
      * no way to get a factory-token client from here.
      */
-    appClient(productId: string): WorldClient | undefined {
-      const access = memory.get<WorldAccess>("world_access.app", productId);
-      if (access?.role !== "app" || !opts.connect) return undefined;
-      const cached = appClients.get(productId);
+    appClient(productId: string, runId: string | undefined = latestProductRun(productId)): WorldClient | undefined {
+      const access = runId ? memory.get<WorldAccess>("world_access.app", runKey(runId, productId)) : undefined;
+      if (access?.role !== "app" || !opts.connect || !runId) return undefined;
+      const cacheKey = runKey(runId, productId);
+      const cached = appClients.get(cacheKey);
       if (cached && cached.token === access.token) return cached.client;
-      const client = createWorldClient({ access, connect: opts.connect, logger, context: { product_id: productId } });
-      appClients.set(productId, { token: access.token, client });
+      const client = createWorldClient({ access, connect: opts.connect, logger, context: { product_id: productId, run_id: runId } });
+      appClients.set(cacheKey, { token: access.token, client });
       return client;
     },
     /** Resolves when no background job is running (for tests and shutdown). */

@@ -32,13 +32,14 @@ export const HALDEN_TICKET_TOOLS = [
 /** Optional everywhere: the build goes on without them. */
 export const POLICY_TOOLS = ["policy_list", "policy_read"] as const;
 
-export function rememberWorldTools(memory: Memory, productId: string, names: string[]): void {
-  memory.put("world_tools", productId, [...new Set(names)].sort());
+/** `scope` is `runKey(run_id, product_id)`: each run's world has its own tools. */
+export function rememberWorldTools(memory: Memory, scope: string, names: string[]): void {
+  memory.put("world_tools", scope, [...new Set(names)].sort());
 }
 
-/** The tool names the world offered for this product, or undefined if never listed. */
-export function worldTools(memory: Memory, productId: string): string[] | undefined {
-  return memory.get<string[]>("world_tools", productId);
+/** The tool names the world offered for this run and product, or undefined if never listed. */
+export function worldTools(memory: Memory, scope: string): string[] | undefined {
+  return memory.get<string[]>("world_tools", scope);
 }
 
 /** The needed tools the world does not offer. Unknown (never listed) → none reported missing. */

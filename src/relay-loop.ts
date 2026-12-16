@@ -38,6 +38,7 @@ export function createItemHandler(frontDoor: FrontDoor, logger?: Logger): ItemHa
       case "call":
         return frontDoor.call(item.tool, item.args, {
           messageId: item.messageId,
+          runId: item.runId,
           deadlineWallMs: item.deadlineWallMs,
         });
       case "probe":

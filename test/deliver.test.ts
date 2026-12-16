@@ -2,6 +2,7 @@ import { afterEach, describe as group, expect, it } from "vitest";
 import { createDeliver, stubHandlers, type Delivery, type DeliveryHandlers } from "../src/deliver.js";
 import { createFrontDoor } from "../src/front-door.js";
 import { setLiveVersion } from "../src/live-version.js";
+import { runKey } from "../src/run-scope.js";
 import { memoryLogger } from "../src/log.js";
 import { openMemory, type Memory } from "../src/memory.js";
 import { createItemHandler, RelayLoop, rememberReplies } from "../src/relay-loop.js";
@@ -73,7 +74,7 @@ group("deliver", () => {
 
   it("reports the live version in served_by_version", async () => {
     const h = start();
-    setLiveVersion(h.memory, { version: "1.1.0", policy: 2, sinceVirtual: "2026-12-01T10:00:00-05:00" });
+    setLiveVersion(h.memory, { version: "1.1.0", policy: 2, sinceVirtual: "2026-12-01T10:00:00-05:00" }, runKey(undefined, "ord-1"));
     expect(await h.call(ticket("r-v2"))).toMatchObject({ output: { served_by_version: "1.1.0" } });
   });
 
@@ -87,7 +88,7 @@ group("deliver", () => {
     const first = await h.call(ticket("r-dup"));
     // The retry is a new inbox item with the same request_id; even the live version changing
     // in between does not change the stored answer.
-    setLiveVersion(h.memory, { version: "1.1.0", policy: 2 });
+    setLiveVersion(h.memory, { version: "1.1.0", policy: 2 }, runKey(undefined, "ord-1"));
     const second = await h.call(ticket("r-dup"));
 
     expect(second).toEqual(first);
@@ -166,6 +167,7 @@ group("delivery log", () => {
     await h.call(ticket("r-log"));
     expect(h.log.deliveries).toEqual([
       {
+        run_id: null,
         request_id: "r-log",
         product_id: "ord-1",
         kind: "ticket.created",

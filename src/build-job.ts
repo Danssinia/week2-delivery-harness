@@ -13,6 +13,7 @@
  * - A change order is ticket 18; until then it ends `failed` with a note.
  */
 import { setLiveVersion } from "./live-version.js";
+import { runKey } from "./run-scope.js";
 import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
 import type { BuildJob, OrderRecord } from "./order-flow.js";
@@ -95,7 +96,8 @@ export function createBuildJob(opts: BuildJobOptions): BuildJob {
       setState("failed", { stage: "change", note: "change orders are not implemented yet (ticket 18)" });
       return;
     }
-    const ids = { order_id: order.order_id };
+    const ids = { order_id: order.order_id, run_id: order.run_id };
+    const productScope = runKey(order.run_id, order.product_id);
     const world = createWorldClient({ access: factory, connect, logger, context: ids, retryPausesMs: opts.retryPausesMs, now });
     const clock = expiryClock(order, now, logger, order.order_id);
     const step = (name: string) => {
@@ -127,7 +129,7 @@ export function createBuildJob(opts: BuildJobOptions): BuildJob {
           missing_for_halden: missingTools(names, HALDEN_TICKET_TOOLS),
           policy_pages: POLICY_TOOLS.every((t) => names.includes(t)),
         });
-        rememberWorldTools(memory, order.product_id, names);
+        rememberWorldTools(memory, productScope, names);
       }
 
       // 2. discovery (ticket 07).
@@ -154,7 +156,7 @@ export function createBuildJob(opts: BuildJobOptions): BuildJob {
           try {
             const page = await world.call("policy_read", args);
             logger.event("world_policy_read", { ...ids, args, result: page });
-            memory.put("policy_page", `${order.order_id}:${JSON.stringify(args)}`, page);
+            memory.put("policy_page", runKey(order.run_id, `${order.order_id}:${JSON.stringify(args)}`), page);
           } catch (err) {
             if (err instanceof OutOfTime) throw err;
             logger.event("world_policy_read_failed", { ...ids, args, error: String(err) });
@@ -183,7 +185,7 @@ export function createBuildJob(opts: BuildJobOptions): BuildJob {
       logger.event("build_marked_complete", { ...ids, result: marked });
 
       const version = typeof marked.version === "string" ? marked.version : RELEASE_VERSION;
-      setLiveVersion(memory, { version, policy: 1 });
+      setLiveVersion(memory, { version, policy: 1 }, productScope);
       setState("live", { stage: "shift", release: version, note: `mark_build_complete seq ${String(marked.seq ?? "?")}` });
     } catch (err) {
       const note = err instanceof OutOfTime ? err.message : `build failed: ${String(err).slice(0, 300)}`;

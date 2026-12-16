@@ -4,6 +4,7 @@
  * DEFAULT (spec, Releases): "1.0.0" is policy version 1 (R1-R12), the release sent with
  * mark_build_complete; "1.1.0" is policy version 2, sent with report_change_live (ticket 18).
  * Until something is stored, "1.0.0" is live. Kept in memory, so it survives a restart.
+ * Kept per run and product (`runKey(run_id, product_id)`): a new run starts at "1.0.0" again.
  */
 import type { Memory } from "./memory.js";
 
@@ -16,10 +17,11 @@ export interface LiveVersion {
 
 export const INITIAL_VERSION: LiveVersion = { version: "1.0.0", policy: 1 };
 
-export function liveVersion(memory: Memory): LiveVersion {
-  return memory.get<LiveVersion>("live_version", "current") ?? INITIAL_VERSION;
+/** `scope` is `runKey(run_id, product_id)`. */
+export function liveVersion(memory: Memory, scope: string): LiveVersion {
+  return memory.get<LiveVersion>("live_version", scope) ?? INITIAL_VERSION;
 }
 
-export function setLiveVersion(memory: Memory, v: LiveVersion): void {
-  memory.put("live_version", "current", v);
+export function setLiveVersion(memory: Memory, v: LiveVersion, scope: string): void {
+  memory.put("live_version", scope, v);
 }

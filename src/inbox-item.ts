@@ -13,6 +13,8 @@ export type ItemKind = "call" | "health" | "webhook" | "probe";
 
 export interface InboxItem {
   messageId: string;
+  /** The Sim Hours run the item belongs to (`run_id`; null on health items). */
+  runId: string | undefined;
   kind: string;
   /** When Sim Hours sent the item (epoch ms): `sent_wall_ms`, else `sent_at`. */
   sentWallMs: number | undefined;
@@ -88,7 +90,7 @@ export function parseInboxItem(raw: unknown): InboxItem | undefined {
     deadlineSource = "sent_time+default";
   }
 
-  return { messageId, kind, sentWallMs, deadlineWallMs, deadlineSource, tool, args, raw };
+  return { messageId, runId: firstString(raw.run_id), kind, sentWallMs, deadlineWallMs, deadlineSource, tool, args, raw };
 }
 
 /** Time left before the deadline. Undefined only if the item has no deadline and no send time. */

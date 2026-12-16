@@ -30,6 +30,7 @@ import type { Discover } from "./build-job.js";
 import { DISCOVERY_POINTS, DISCOVERY_QUESTIONS, type DiscoveryPoint, type DiscoveryQuestion } from "./discovery-questions.js";
 import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
+import { runKey } from "./run-scope.js";
 
 /** Brief: "Up to 60 questions per order." DEFAULT: our own cap, well under it. */
 export const MAX_QUESTIONS = 40;
@@ -297,7 +298,7 @@ export function createDiscovery(opts: DiscoveryOptions): Discover {
         return { ...p, status: answers.length > 0 ? "answered" : "DEFAULT", answers };
       }),
     };
-    memory.put("discovery", order.order_id, { result, records });
+    memory.put("discovery", runKey(order.run_id, order.order_id), { result, records });
     writeFileSync(moldFile, renderMold(order, result, view));
     logger.event("discovery_done", {
       ...ids,

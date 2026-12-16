@@ -13,6 +13,7 @@ import { memoryLogger } from "../src/log.js";
 import { openMemory } from "../src/memory.js";
 import { createWorldClient, WorldError, type RawToolResult, type WorldConnection } from "../src/world-client.js";
 import { rememberWorldTools } from "../src/world-tools.js";
+import { runKey } from "../src/run-scope.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -280,7 +281,7 @@ describe("6. until ticket 13, a ticket is never answered handled", () => {
   it("deferred, with_person in the summary; missing Halden tools are named", async () => {
     const memory = openMemory(":memory:");
     const log = memoryLogger();
-    rememberWorldTools(memory, "check-order-1", ["helpdesk_get_ticket", "payments_get", "payments_issue_credit"]);
+    rememberWorldTools(memory, runKey(undefined, "check-order-1"), ["helpdesk_get_ticket", "payments_get", "payments_issue_credit"]);
     const deliver = createDeliver({ memory, logger: log.logger });
     const r = await deliver({ kind: "ticket.created", payload: { order_id: "CKO-2", ticket_id: "CK-2" }, product_id: "check-order-1", request_id: "CK-2", virtual_now: "2026-01-05T09:03:00Z" }, {});
     expect(r).toMatchObject({ status: "deferred" });

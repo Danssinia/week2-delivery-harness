@@ -7,13 +7,15 @@
  *              summary ≤ 2,000 chars). 60 s default (scenario max 300 s); retried once on
  *              network/timeout with same request_id; idempotent on request_id.
  *
- * - "The same request_id twice returns the first result and changes nothing": the first answer
- *   is stored in memory; a repeat gets it back, runs no handler and writes no delivery record.
+ * - "The same request_id twice returns the first result and changes nothing", within one run: the
+ *   first answer is stored in memory under run_id + request_id (the item's top-level run_id); a
+ *   repeat in the same run gets it back, runs no handler and writes no delivery record. A new run
+ *   with the same request_id is served again (src/run-scope.ts).
  * - A re-send under a new request_id names the original in `payload.repeat_of` (factory-contract-
  *   check run: {"order_id":"CKO-1","repeat_of":"CK-1","ticket_id":"CK-1"}). It gets the original's
  *   stored decision (status, summary, version) under its own request_id, runs no handler and makes
- *   no world call ("the same decision when a request is sent again"). If the original is unknown,
- *   it is served as a new delivery.
+ *   no world call ("the same decision when a request is sent again"). The original is looked up in
+ *   the same run only. If it is unknown there, the delivery is served as new.
  * - Routing by kind: `ticket.created` → the ticket handler; `schedule.<name>` → the schedule
  *   handler. Both are stubs here; ticket 13 adds the real refund desk.
  * - `served_by_version` is the live version when the delivery is taken (src/live-version.ts).
@@ -25,6 +27,7 @@ import { ToolError, type CallContext, type ToolHandler } from "./front-door.js";
 import { liveVersion } from "./live-version.js";
 import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
+import { runKey } from "./run-scope.js";
 import { HALDEN_TICKET_TOOLS, missingTools, worldTools } from "./world-tools.js";
 
 export type DeliveryStatus = "handled" | "deferred" | "rejected";
@@ -33,6 +36,8 @@ export type DeliveryStatus = "handled" | "deferred" | "rejected";
 export const MAX_SUMMARY_CHARS = 2_000;
 
 export interface Delivery {
+  /** The Sim Hours run (the inbox item's run_id). Decisions, approvals and idempotency keys use it. */
+  run_id?: string;
   product_id: string;
   request_id: string;
   kind: string;
@@ -78,7 +83,7 @@ export interface DeliveryHandlers {
 export function createStubHandlers(memory?: Memory, logger?: Logger): DeliveryHandlers {
   return {
     async ticketCreated(d) {
-      const missing = memory ? missingTools(worldTools(memory, d.product_id), HALDEN_TICKET_TOOLS) : [];
+      const missing = memory ? missingTools(worldTools(memory, runKey(d.run_id, d.product_id)), HALDEN_TICKET_TOOLS) : [];
       if (missing.length) logger?.event("tools_missing", { product_id: d.product_id, request_id: d.request_id, missing });
       const ticket = typeof d.payload.ticket_id === "string" ? ` ${d.payload.ticket_id}` : "";
       return {
@@ -100,6 +105,7 @@ export const stubHandlers: DeliveryHandlers = createStubHandlers();
 
 /** One line of the delivery log. */
 export interface DeliveryRecord {
+  run_id: string | null;
   request_id: string;
   product_id: string;
   kind: string;
@@ -142,7 +148,7 @@ export function createDeliver(opts: DeliverOptions): ToolHandler {
 
   async function serve(args: Record<string, unknown>, ctx: CallContext, requestId: string) {
     const started = Date.now();
-    const served_by_version = liveVersion(memory).version;
+    const served_by_version = liveVersion(memory, runKey(ctx.runId, String(args.product_id ?? ""))).version;
     const worldCalls: WorldCallRecord[] = [];
     const tools: DeliveryTools = {
       recordWorldCall: (c) => worldCalls.push({ at: new Date().toISOString(), ...c }),
@@ -155,6 +161,7 @@ export function createDeliver(opts: DeliverOptions): ToolHandler {
     if (!isObject(args.payload)) problems.push("payload must be an object");
 
     const d: Delivery = {
+      run_id: ctx.runId,
       product_id: String(args.product_id ?? ""),
       request_id: requestId,
       kind: String(args.kind ?? ""),
@@ -179,6 +186,7 @@ export function createDeliver(opts: DeliverOptions): ToolHandler {
 
     const summary = shorten(result.summary);
     const record: DeliveryRecord = {
+      run_id: ctx.runId ?? null,
       request_id: requestId,
       product_id: d.product_id,
       kind: d.kind,
@@ -200,6 +208,7 @@ export function createDeliver(opts: DeliverOptions): ToolHandler {
   async function reuse(args: Record<string, unknown>, ctx: CallContext, requestId: string, original: string, first: DeliverAnswer) {
     logger.event("delivery_repeat_of", { request_id: requestId, repeat_of: original, status: first.status, note: "original decision reused, nothing done" });
     const record: DeliveryRecord = {
+      run_id: ctx.runId ?? null,
       request_id: requestId,
       product_id: String(args.product_id ?? ""),
       kind: String(args.kind ?? ""),
@@ -222,10 +231,10 @@ export function createDeliver(opts: DeliverOptions): ToolHandler {
     if (typeof requestId !== "string" || requestId === "") {
       throw new ToolError("invalid_arguments", "request_id must be a string");
     }
-    const { answer, repeat } = await memory.once("request_id", requestId, () => {
+    const { answer, repeat } = await memory.once("request_id", runKey(ctx.runId, requestId), () => {
       const original = isObject(args.payload) ? args.payload.repeat_of : undefined;
       if (typeof original === "string" && original !== "" && original !== requestId) {
-        const first = memory.firstAnswer<DeliverAnswer>("request_id", original);
+        const first = memory.firstAnswer<DeliverAnswer>("request_id", runKey(ctx.runId, original));
         if (first) return reuse(args, ctx, requestId, original, first);
         logger.event("delivery_repeat_of_unknown", { request_id: requestId, repeat_of: original, note: "original not seen; served as new" });
       }
@@ -234,8 +243,9 @@ export function createDeliver(opts: DeliverOptions): ToolHandler {
     if (repeat) {
       logger.event("delivery_repeat", {
         request_id: requestId,
+        run_id: ctx.runId ?? null,
         message_id: ctx.messageId ?? null,
-        note: "same request_id: first answer returned, nothing done",
+        note: "same run_id + request_id: first answer returned, nothing done",
       });
     }
     return answer;
