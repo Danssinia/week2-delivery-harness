@@ -219,36 +219,64 @@ describe("R4 per item (run-1 fix 5)", () => {
   });
 });
 
-describe("R11 count not readable (run-2 fix 4)", () => {
+describe("R11 count: never guessed (decision after run 2)", () => {
   const ord = () => order({ order_id: "HO-131", delivered_at: "2026-12-08", lines: [{ line_id: "L1", name: "Hiking socks 3-pack", paid: 2400 }] });
   const TEXT = "Returning the hiking socks from HO-131, unused, wrong size.";
+  const NOW = { virtual_now: "2026-12-14T08:10:00-05:00" };
 
-  it("a reply we cannot read is logged whole and counts as 0: the ticket is decided, not blocked", async () => {
+  it("called with the real schema's arguments {customer, days: 90}", async () => {
+    const s = setup();
+    s.ticket("TK-131", TEXT, ord());
+    await s.send("TK-131", "HO-131", NOW);
+    expect(s.world.callsTo("helpdesk_customer_returns").map((c) => c.args)).toEqual([{ customer: "C-HO-131", days: 90 }]);
+  });
+
+  it("a reply we cannot read → with_person, no money, the whole reply logged (never counted as 0)", async () => {
     const s = setup();
     s.h.returnsReply = { something: "else" };
     s.ticket("TK-131", TEXT, ord());
-    const r = await s.send("TK-131", "HO-131");
-    expect(r.status).toBe("handled");
-    expect(s.h.refunds).toEqual([{ order_id: "HO-131", line_id: "L1", amount: 1600, key: "run-A:TK-131:L1:refund" }]);
-    expect(s.log.events.find((e) => e.event === "returns_count_unreadable")).toMatchObject({ reply: { something: "else" }, counted_as: 0 });
+    await s.send("TK-131", "HO-131", NOW);
+    expect(s.h.refunds).toEqual([]);
+    expect(s.h.statuses).toEqual([{ ticket_id: "TK-131", status: "with_person" }]);
+    expect(s.h.notes[0]!.text).toMatch(/returns count could not be read/);
+    expect(s.log.events.find((e) => e.event === "returns_count_unreadable")).toMatchObject({ reply: { something: "else" } });
   });
 
-  it("a refused call (not an outage) also counts as 0, logged", async () => {
+  it("a refused call (not an outage) → with_person, no money", async () => {
     const s = setup();
     s.world.errors.helpdesk_customer_returns = "customer_unknown";
     s.ticket("TK-131", TEXT, ord());
-    const r = await s.send("TK-131", "HO-131");
-    expect(r.status).toBe("handled");
-    expect(s.h.refunds).toHaveLength(1);
-    expect(s.log.events.some((e) => e.event === "returns_count_call_refused")).toBe(true);
+    await s.send("TK-131", "HO-131", NOW);
+    expect(s.h.refunds).toEqual([]);
+    expect(s.h.statuses).toEqual([{ ticket_id: "TK-131", status: "with_person" }]);
   });
 
-  it("a readable count above 3 still hands the ticket to a person (R11)", async () => {
+  it("a readable count above 3 → with_person (R11); 3 → decided", async () => {
     const s = setup();
     s.h.returnsReply = { returns: [{}, {}, {}, {}] };
     s.ticket("TK-131", TEXT, ord());
-    await s.send("TK-131", "HO-131");
+    await s.send("TK-131", "HO-131", NOW);
     expect(s.h.refunds).toEqual([]);
     expect(s.h.statuses).toEqual([{ ticket_id: "TK-131", status: "with_person" }]);
+
+    const t = setup();
+    t.h.returnsReply = { count: 3 };
+    t.ticket("TK-131", TEXT, ord());
+    await t.send("TK-131", "HO-131", NOW);
+    expect(t.h.refunds).toHaveLength(1);
+  });
+
+  it("dated returns: only those in the 90 days back from the ticket's time count", async () => {
+    const s = setup();
+    s.h.returnsReply = { returns: [
+      { return_id: "a", returned_at: "2026-12-01T10:00:00-05:00" },
+      { return_id: "b", returned_at: "2026-11-20T10:00:00-05:00" },
+      { return_id: "c", returned_at: "2026-10-01T10:00:00-05:00" },
+      { return_id: "d", returned_at: "2026-08-01T10:00:00-05:00" }, // > 90 days back: left out
+      { return_id: "e", returned_at: "2026-06-01T10:00:00-05:00" }, // left out
+    ] };
+    s.ticket("TK-131", TEXT, ord());
+    await s.send("TK-131", "HO-131", NOW);
+    expect(s.h.refunds).toHaveLength(1); // 3 earlier returns in the window: not more than 3
   });
 });

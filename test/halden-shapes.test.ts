@@ -128,16 +128,28 @@ describe("order (real, Halden run 2): lines keyed by line id", () => {
   });
 });
 
-describe("helpdesk_customer_returns and payments_find_orders, read tolerantly (run-2 fix 4)", () => {
-  it("returns: a list (own ticket left out), a list one level down, a count", () => {
+describe("helpdesk_customer_returns and payments_find_orders, read tolerantly", () => {
+  const W = { asOf: "2026-12-14T08:00:00-05:00", days: 90 };
+  it("returns: the reply as a list, a list (own ticket left out), one level down, a count", () => {
+    expect(readReturnsCount([{}, {}, {}], "TK-1").count).toBe(3);
     expect(readReturnsCount({ returns: [{ ticket_id: "TK-1" }, { ticket_id: "TK-0" }] }, "TK-1").count).toBe(1);
     expect(readReturnsCount({ returns: ["RET-1", "RET-2", "RET-3", "RET-4"] }, "TK-1").count).toBe(4);
-    expect(readReturnsCount({ customer: { returns: [{}, {}] } } as Record<string, unknown>, "TK-1").count).toBeUndefined();
     expect(readReturnsCount({ data: { items: [{}, {}] } }, "TK-1").count).toBe(2);
     expect(readReturnsCount({ count: 5 }, "TK-1").count).toBe(5);
-    expect(readReturnsCount({ result: { total: "2" } } as Record<string, unknown>, "TK-1").count).toBeUndefined();
+    expect(readReturnsCount({ total: "2" }, "TK-1").count).toBe(2);
+    expect(readReturnsCount({ returns: 4 }, "TK-1").count).toBe(4);
     expect(readReturnsCount({ returns_count: "3" }, "TK-1").count).toBe(3);
+  });
+  it("dated items outside the window are left out; an unreadable date makes the count unreadable", () => {
+    const list = { returns: [{ created_at: "2026-12-01" }, { created_at: "2026-10-01" }, { created_at: "2026-06-01" }] };
+    expect(readReturnsCount(list, "TK-1", W).count).toBe(2);
+    expect(readReturnsCount({ returns: [{ date: "last Tuesday" }] }, "TK-1", W).count).toBeUndefined();
+  });
+  it("nothing that fits → undefined, never 0", () => {
     expect(readReturnsCount({ weird: true }, "TK-1").count).toBeUndefined();
+    expect(readReturnsCount({ customer: { name: "x" } }, "TK-1").count).toBeUndefined();
+    expect(readReturnsCount({ count: -1 }, "TK-1").count).toBeUndefined();
+    expect(readReturnsCount("many", "TK-1").count).toBeUndefined();
   });
   it("find_orders: the real {order_ids: []}, and other likely shapes", () => {
     expect(readOrderIds({ order_ids: [] }).ids).toEqual([]);

@@ -329,28 +329,60 @@ export function readOrderIds(data: Record<string, unknown>): { ids: string[]; gu
 }
 
 /**
- * helpdesk_customer_returns' data → how many returns it lists, leaving out this ticket's own
- * (DEFAULT D3: earlier returns only). NOT SEEN in runs 1-2 (never called), so it is read
- * tolerantly: a list under a likely name (also one level down), or a count. Undefined when
- * nothing fits; the desk then logs it and goes on (the count does not block the ticket).
+ * helpdesk_customer_returns' data → how many returns it lists in the last `days` back from
+ * `asOf`, leaving out this ticket's own (DEFAULT D3: earlier returns only). NOT SEEN in runs 1-2
+ * (never called), so it is read tolerantly: the data itself as a list, a list under a likely name
+ * (also one level down), or a count. Dated items (returned_at, created_at, date, …) outside the
+ * window are left out; an item whose date cannot be read makes the count unreadable. Undefined
+ * when nothing fits: never 0 (R11 is a safety rule), the desk hands the ticket to a person.
  */
-export function readReturnsCount(data: Record<string, unknown>, ticketId: string): { count: number | undefined; guesses: string[] } {
+export function readReturnsCount(
+  data: unknown,
+  ticketId: string,
+  window?: { asOf: string; days: number },
+): { count: number | undefined; guesses: string[] } {
   const f = new Fields();
   const LISTS = ["returns", "return_ids", "items", "results", "value", "list", "data", "recent_returns"];
-  const COUNTS = ["count", "total", "returns_count", "return_count", "n", "number"];
+  const COUNTS = ["count", "total", "returns_count", "return_count", "returns", "n", "number"];
+  const DATES = ["returned_at", "returned_on", "return_date", "created_at", "opened_at", "date", "at", "requested_at"];
   const own = (r: unknown) => (isObj(r) ? str(r.ticket_id ?? r.ticket) === ticketId : r === ticketId);
-  const fromList = (list: unknown[]) => list.filter((r) => !own(r)).length;
-  const whole = (n: unknown) => (typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : typeof n === "string" && /^\d+$/.test(n) ? Number(n) : undefined);
+  const whole = (n: unknown) => (typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : typeof n === "string" && /^\d+$/.test(n.trim()) ? Number(n.trim()) : undefined);
+  const asOfMs = window ? Date.parse(window.asOf) : NaN;
 
+  const fromList = (list: unknown[], where: string) => {
+    let undatable = false;
+    let filtered = 0;
+    const kept = list.filter((r) => {
+      if (own(r)) return false;
+      if (!isObj(r) || !Number.isFinite(asOfMs)) return true;
+      const dField = pick(r, DATES);
+      if (!dField) return true;
+      const ms = typeof dField.value === "string" ? Date.parse(dField.value) : NaN;
+      if (!Number.isFinite(ms)) {
+        undatable = true;
+        return true;
+      }
+      const inside = ms <= asOfMs && ms > asOfMs - window!.days * 86_400_000;
+      if (!inside) filtered++;
+      return inside;
+    });
+    const guesses = [...f.guesses, ...(where ? [where] : []), ...(filtered ? [`${filtered} dated item(s) outside the ${window!.days} days left out`] : [])];
+    if (undatable) return { count: undefined, guesses: [...guesses, "a dated item's date could not be read"] };
+    return { count: kept.length, guesses };
+  };
+
+  if (Array.isArray(data)) return fromList(data, "the reply itself is the list");
+  if (!isObj(data)) return { count: whole(data), guesses: [...f.guesses, "the reply is a bare value"] };
   const list = f.get(data, "returns list", [], LISTS);
-  if (Array.isArray(list)) return { count: fromList(list), guesses: f.guesses };
+  if (Array.isArray(list)) return fromList(list, "");
   if (isObj(list)) {
     const inner = pick(list, [...LISTS, ...COUNTS]);
-    if (inner && Array.isArray(inner.value)) return { count: fromList(inner.value), guesses: [...f.guesses, `returns read from "${inner.name}" one level down`] };
+    if (inner && Array.isArray(inner.value)) return fromList(inner.value, `returns read from "${inner.name}" one level down`);
     if (inner && whole(inner.value) !== undefined) return { count: whole(inner.value), guesses: [...f.guesses, `returns count read from "${inner.name}" one level down`] };
   }
-  const n = f.get(data, "returns count", [], COUNTS);
-  return { count: whole(n), guesses: f.guesses };
+  const n = pick(data, COUNTS);
+  if (n && whole(n.value) !== undefined) return { count: whole(n.value), guesses: [...f.guesses, `returns count read from "${n.name}"`] };
+  return { count: undefined, guesses: [...f.guesses, "no returns list or count"] };
 }
 
 // ---------------------------------------------------------------------------------------------

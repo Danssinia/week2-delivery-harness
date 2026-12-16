@@ -748,24 +748,17 @@ export function createRefundDesk(opts: RefundDeskOptions): RefundDesk {
           // The help desk's own customer id first (run 1: ticket.customer, e.g. "cust-131").
           const customer = ticket.customer_id ?? order.customer_id ?? order.customer_email;
           if (!customer) return await toPerson("the order names no customer, so the returns count (R11) is unknown");
-          // Run-2 fix 4: the reply is not seen yet; a count we cannot read (or a refused call) is
-          // logged whole and counts as 0, so it does not block the ticket. An outage still defers.
-          let returns: number | undefined;
-          let returnsData: Record<string, unknown> | undefined;
-          try {
-            returnsData = await call("helpdesk_customer_returns", { customer, days: RETURNS_DAYS });
-            const read = readReturnsCount(returnsData, ticketId);
-            shapeGuessed("helpdesk_customer_returns", read.guesses, returnsData);
-            returns = read.count;
-          } catch (err) {
-            if (!(err instanceof WorldError) || isRetryable(err)) throw err;
-            logger.event("returns_count_call_refused", { ...ctx, customer_known: true, error: String(err).slice(0, 300) });
+          // R11 is a safety rule: a count we cannot read is never taken as 0. The reply (not seen
+          // yet) is read tolerantly; if it still cannot be read, it is logged whole and a person
+          // decides. Arguments come from the tool's real schema ({customer, days}).
+          const returnsData = await call("helpdesk_customer_returns", { customer, days: RETURNS_DAYS });
+          const read = readReturnsCount(returnsData, ticketId, { asOf: opened, days: RETURNS_DAYS });
+          shapeGuessed("helpdesk_customer_returns", read.guesses, returnsData);
+          if (read.count === undefined) {
+            logger.event("returns_count_unreadable", { ...ctx, guesses: read.guesses, reply: maskSecrets(returnsData) });
+            return await toPerson("the customer's returns count could not be read, so R11 cannot be checked");
           }
-          if (returns === undefined) {
-            logger.event("returns_count_unreadable", { ...ctx, reply: returnsData === undefined ? null : maskSecrets(returnsData), counted_as: 0 });
-            notes.push("the customer's returns count could not be read; counted as 0 (R11)");
-            returns = 0;
-          }
+          const returns = read.count;
 
           decision = decide({ ...base, earlier_returns_90d: returns, reader: { items, reason: mapped.reason, unused: mapped.unused, ...flags } });
         }
