@@ -66,7 +66,10 @@ group("build job", () => {
     await h.call("submit_order", order());
     await h.orders.idle();
 
-    expect(h.world.calls.map((c) => c.tool)).toEqual(["view", "policy_list", "policy_read", "mark_build_complete"]);
+    // The practice samples (one ticket, one order: reads) come between view and the policy pages.
+    const samples = ["helpdesk_get_ticket", "payments_get_order"];
+    expect(h.world.calls.map((c) => c.tool).filter((t) => !samples.includes(t))).toEqual(["view", "policy_list", "policy_read", "mark_build_complete"]);
+    expect(h.world.callsTo("helpdesk_get_ticket")[0]!.args).toEqual({ ticket_id: "TK-101" });
     expect(new Set(h.world.calls.map((c) => c.role))).toEqual(new Set(["factory"]));
     expect(h.world.callsTo("policy_read")[0]!.args).toEqual({ page_id: "returns" });
     expect(await h.call("order_status", { order_id: "ord-1" })).toMatchObject({ output: { state: "live", release: "1.0.0" } });
@@ -176,7 +179,7 @@ group("tokens", () => {
     await expect(desk.call("mark_build_complete", { order_id: "x", release: {} })).rejects.toMatchObject({
       code: "tool_not_allowed",
     });
-    const deskCalls = h.world.calls.filter((c) => c.tool === "helpdesk_get_ticket" || c.args.order_id === "x");
+    const deskCalls = h.world.calls.filter((c) => c.args.ticket_id === "T-1" || c.args.order_id === "x");
     expect(deskCalls.map((c) => c.role)).toEqual(["app", "app"]);
   });
 
