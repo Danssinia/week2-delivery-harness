@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { BuilderRequest, BuilderResult } from "../src/builder.js";
-import { assertOutsideWorkdir, coverage, derivedChecks, examine, parseChecks, saveHoldouts, type Check } from "../src/checks.js";
+import { assertOutsideWorkdir, boundaryGaps, coverage, derivedChecks, examine, limitsOf, parseChecks, renderCoverage, saveHoldouts, type Check } from "../src/checks.js";
 import { callMatches, MUTATIONS, runGate } from "../src/gate.js";
 import { createLedger } from "../src/ledger.js";
 import { memoryLogger } from "../src/log.js";
@@ -107,6 +107,20 @@ const RAW = [
   { title: "Bad JSON", rules: ["D1"], money: false, steps: [{ kind: "deliver", type: "ticket.created", payload_json: "{not json", virtual_now: "" }], world_json: "{}", expect: { status: ["handled"], calls: [], forbidden_tools: [], no_money: false } },
 ];
 
+/** Boundary checks for the $100 limit of D1 and D2: at $100 (refund), $100.01 (approval), $99.99 (refund). */
+const boundary = (total: number, side: string, refund: boolean) => ({
+  title: `Order of $${total} (${side} the $100 limit)`,
+  rules: ["D1", "D2"],
+  money: true,
+  boundary: { limit: total, side },
+  steps: [{ kind: "deliver", type: "ticket.created", payload_json: `{"ticket_id":"T-b","order_id":"O-b"}`, virtual_now: "2026-12-18T09:00:00Z" }],
+  world_json: JSON.stringify({ orders_get: { order_id: "O-b", total } }),
+  expect: refund
+    ? { status: ["handled"], calls: [{ tool: "payments_refund", args_json: JSON.stringify({ amount: total }), count: 1 }], forbidden_tools: ["teamchat_request_approval"], no_money: false }
+    : { status: ["deferred"], calls: [{ tool: "teamchat_request_approval", args_json: JSON.stringify({ amount: total }), count: 1 }], forbidden_tools: ["payments_refund"], no_money: false },
+});
+const BOUNDARY = [boundary(100, "at", true), boundary(100.01, "above", false), boundary(99.99, "below", true)];
+
 /**
  * An examiner model that answers only for the decisions it is asked about. Its first pass "forgets"
  * D2 (and adds three bad checks); the coverage pass, asked about D2, answers it. It never writes
@@ -121,6 +135,7 @@ function examinerModel() {
       n++;
       report?.({ tokensIn: 500, tokensOut: 300 });
       const asked = (id: string) => req.user.includes(`"id":"${id}"`);
+      if (req.user.includes("Boundary checks are missing")) return JSON.stringify({ checks: BOUNDARY });
       if (req.user.includes("have no check yet")) return JSON.stringify({ checks: asked("D2") ? [RAW[1]] : [] });
       return JSON.stringify({ checks: asked("D1") ? [RAW[0], RAW[2], RAW[3], RAW[4]] : [] });
     },
@@ -167,22 +182,51 @@ describe("checks", () => {
   });
 });
 
+describe("boundaries", () => {
+  it("finds limits next to a comparison word; rates and plain fees are not limits", () => {
+    expect(limitsOf(MOLD)).toEqual([
+      { decision: "D1", value: 100, unit: "money", text: "$100" },
+      { decision: "D2", value: 100, unit: "money", text: "$100" },
+    ]);
+    const other = { decisions: [{ id: "D1", area: "rules" as const, decision: "Returns within 30 days get a full refund less the $8 label fee and a 15% deduction; refunds above $250 wait for approval.", reason: "", sources: [], default: false }] };
+    expect(limitsOf(other).map((l) => [l.text, l.unit])).toEqual([["$250", "money"], ["30 days", "count"]]);
+  });
+
+  it("a side counts only with the right value under the right decision", () => {
+    const cs = parseChecks(BOUNDARY as never, MOLD, TOOLS.map((t) => t.name), "x").checks;
+    expect(boundaryGaps(MOLD, cs)).toEqual([]);
+    const wrongValue = parseChecks([{ ...BOUNDARY[1], boundary: { limit: 101, side: "above" } }] as never, MOLD, TOOLS.map((t) => t.name), "x").checks;
+    expect(boundaryGaps(MOLD, wrongValue)).toEqual([
+      { decision: "D1", limit: "$100", missing: ["at", "above", "below"] },
+      { decision: "D2", limit: "$100", missing: ["at", "above", "below"] },
+    ]);
+    // Cents count too: 10000 / 10001 / 9999.
+    const cents = parseChecks(BOUNDARY.map((b, i) => ({ ...b, boundary: { limit: [10000, 10001, 9999][i], side: b.boundary.side } })) as never, MOLD, TOOLS.map((t) => t.name), "x").checks;
+    expect(boundaryGaps(MOLD, cents)).toEqual([]);
+  });
+});
+
 describe("the examiner", () => {
   it("writes checks in batches, asks again for uncovered decisions, and logs an examine stage", async () => {
     const ledger = createLedger(tmp("led-"));
     const ex = examinerModel();
     const guard = createModelGuard({ memory: openMemory(":memory:"), budgetUsd: 1 });
     const out = await examine({ models: [routed(ex.model, { purpose: "examine", ledger, guard })], ledger, logger: memoryLogger().logger, runId: RUN }, MOLD, TOOLS);
-    // 11 decisions (2 stated + 9 DEFAULT areas) in batches of 6 → 2 calls, then 1 coverage pass.
-    expect(ex.calls()).toBe(3);
-    expect(out.checks.map((c) => c.rules[0])).toEqual(["D1", "D2"]);
+    // 11 decisions (2 stated + 9 DEFAULT areas) in batches of 6 → 2 calls, 1 coverage pass, 1 boundary pass.
+    expect(ex.calls()).toBe(4);
+    expect(out.checks.map((c) => c.id)).toEqual(["C1", "C2", "C3", "C4", "C5"]);
+    expect(out.checks.slice(2).map((c) => c.boundary)).toEqual([{ limit: 100, side: "at" }, { limit: 100.01, side: "above" }, { limit: 99.99, side: "below" }]);
+    expect(out.boundary_gaps).toEqual([]);
     const defaults = MOLD.decisions.filter((d) => d.default).map((d) => d.id);
     expect(out.uncovered).toEqual(defaults);
-    expect(out.coverage).toMatchObject({ D1: ["C1"], D2: ["C2"] });
+    expect(out.coverage).toMatchObject({ D1: ["C1", "C3", "C4", "C5"], D2: ["C2", "C3", "C4", "C5"] });
+    expect(renderCoverage(MOLD, out)).toContain("| D1 | $100 | C3 | C4 | C5 |");
     expect(out.dropped).toHaveLength(3);
-    expect(ledger.read("prod-g", "stages")[0]).toMatchObject({ stage: "examine", model: "fake-examiner", tokens_in: 1500, outcome: "gaps" });
+    expect(ledger.read("prod-g", "stages")[0]).toMatchObject({ stage: "examine", model: "fake-examiner", tokens_in: 2000, outcome: "gaps" });
     const path = saveHoldouts(tmp("hold-"), "prod-g", 1, out);
-    expect(JSON.parse(readFileSync(path, "utf8")).checks).toHaveLength(2);
+    const saved = JSON.parse(readFileSync(path, "utf8"));
+    expect(saved.checks).toHaveLength(5);
+    expect(saved.boundary_gaps).toEqual([]);
   });
 });
 
@@ -203,6 +247,16 @@ describe("the gate", { timeout: 120_000 }, () => {
     expect(record.planted_bugs.find((b) => b.id === "B3")).toMatchObject({ valid: true, caught_by: [] });
     expect(existsSync(join(o.recordsDir, "prod-g", `${record.id}.json`))).toBe(true);
     expect(o.ledger.read("prod-g", "stages")[0]).toMatchObject({ stage: "gate", outcome: "pass", commit: "a".repeat(40) });
+  });
+
+  it("with boundary checks, the planted bugs that move the $100 limit are caught", async () => {
+    const cs = parseChecks([...RAW, ...BOUNDARY] as never, MOLD, TOOLS.map((t) => t.name), "fake-examiner").checks;
+    const { record } = await runGate(opts(), { productId: "prod-g", version: "1.0.0", sha: "e".repeat(40), worktree: candidate(GOOD), attempt: 0, checks: cs, coverage: coverage(MOLD, cs).map, uncovered: [] });
+    expect(record.pass).toBe(true);
+    const bug = (id: string) => record.planted_bugs.find((b) => b.id === id)!;
+    expect(bug("B3").change).toMatch(/` > ` becomes ` >= `/);
+    expect(bug("B3").caught_by).toContain("C3"); // exactly $100: refund expected, the mutant asks for approval
+    expect(bug("B4").caught_by).toContain("C4"); // $100.01: approval expected, the mutant (limit 101) refunds
   });
 
   it("fails keys made from request ids (a re-send pays twice); the feedback names rules and kinds, never amounts", async () => {

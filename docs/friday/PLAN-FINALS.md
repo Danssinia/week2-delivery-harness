@@ -34,6 +34,8 @@ Sources: `trp2_week_2_final_submissions_and_rubrics.md` (**finals**), `TRP2_Week
 | 7 | Change pipeline | Change order → mold v2 → stages (fast path allowed) → gate → v1.1.0 beside v1.0.0 → switch → `report_change_live`. | 1.5 h |
 | 8 | Rehearsal wiring | The whole slice on a fake world, with discovery, build and gate timed against the build-phase limit. | 1 h |
 
+**Note for piece 8 (you, after piece 6):** read real sample replies from the practice services once (factory token, read-only calls) and give **the same samples to both the examiner and the builder**: the examiner through `examine({ samples })`, the builder as `harness/world-samples.json` in the skeleton. Checks must assert on **observable world effects** (money moved and its amounts, statuses set, replies and notes sent, approvals requested, the answer's status), never on internal shapes. The examiner prompt says so since the boundary change; piece 8 supplies the samples.
+
 ---
 
 ## 1. Gap analysis, row by row
