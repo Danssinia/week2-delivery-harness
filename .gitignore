@@ -27,3 +27,6 @@ conversations/practice/
 
 # Private keys (the GitHub App key lives outside the repo; never commit one)
 *.pem
+
+# Working copies of product repositories and version worktrees (the products live on GitHub)
+work/
