@@ -88,8 +88,10 @@ describe("the builder command", () => {
   });
 
   it("reads Claude Code's JSON result: cost, tokens (cache included), turns, model", () => {
-    const r = parseBuilderOutput(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done", total_cost_usd: 0.4123, num_turns: 9, duration_ms: 61000, session_id: "abc", usage: { input_tokens: 100, cache_creation_input_tokens: 2000, cache_read_input_tokens: 30000, output_tokens: 1500 }, modelUsage: { "claude-sonnet-5-5": {} } }));
-    expect(r).toMatchObject({ ok: true, cost_usd: 0.4123, tokens_in: 32100, tokens_out: 1500, num_turns: 9, duration_ms: 61000, model: "claude-sonnet-5-5" });
+    // Shape and figures from the real restricted build of 2026-12-18 (fields trimmed).
+    const real = { type: "result", subtype: "success", is_error: false, result: "done", total_cost_usd: 0.0534135, num_turns: 6, duration_ms: 13148, session_id: "de97df44", usage: { input_tokens: 6, cache_creation_input_tokens: 8442, cache_read_input_tokens: 21135, output_tokens: 1752, output_tokens_details: { thinking_tokens: 90 } }, modelUsage: { "claude-sonnet-5-5": { costUSD: 0.0534135, costBasis: "list" } }, terminal_reason: "completed", permission_denials: [] };
+    const r = parseBuilderOutput(JSON.stringify(real));
+    expect(r).toMatchObject({ ok: true, cost_usd: 0.0534135, cost_basis: "list", tokens_in: 29583, tokens_out: 1752, num_turns: 6, duration_ms: 13148, model: "claude-sonnet-5-5" });
     expect(parseBuilderOutput("not json").subtype).toBe("bad_output");
     expect(parseBuilderOutput(JSON.stringify({ subtype: "error_max_turns", is_error: true })).ok).toBe(false);
   });
@@ -106,6 +108,7 @@ describe("the builder command", () => {
     try {
       const r = await claudeCodeBuilder({ bin })({ cwd: work, prompt: "build it", timeoutMs: 10_000 });
       expect(r).toMatchObject({ ok: true, cost_usd: 0.01, tokens_in: 5, tokens_out: 2 });
+      expect(r.wall_ms).toBeGreaterThan(0);
       expect(readFileSync(join(work, "seen-cwd"), "utf8").trim()).toBe(work);
       const env = readFileSync(join(work, "seen-env"), "utf8");
       expect(env).not.toMatch(/GITHUB|OPENROUTER|NVIDIA|SIMHOURS|GEMINI/);

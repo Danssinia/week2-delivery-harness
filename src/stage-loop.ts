@@ -204,7 +204,7 @@ export async function runStageLoop(deps: StageLoopDeps, input: StageLoopInput): 
     const r = await builder({ cwd: home.repo.dir, prompt, appendSystemPrompt: BUILDER_RULES, timeoutMs: implementTimeoutMs, maxBudgetUsd: input.builderBudgetUsd });
     const committed = await repos.commitWorkingCopy(home.repo, { title: `Implement v${version}${attempt ? ` (attempt ${attempt + 1})` : ""}`, issue: umbrella, runId, ledgerId: iId, stage: "implement" }, ["src"]);
     const costKind: CostKind = "estimate";
-    ledger.stage({ ...base, stage: "implement", harness: "claude-code", model: r.model, tokens_in: r.tokens_in, tokens_out: r.tokens_out, cost_usd: r.cost_usd, cost_kind: costKind, ms: r.duration_ms, outcome: r.ok ? "ok" : r.subtype, commit: committed.changed ? committed.sha : null, issue: umbrella, attempt, note: `${r.num_turns} turns${committed.changed ? "" : "; no file changed"}${r.ok ? "" : `; ${r.text.slice(0, 200)}`}` }, iId);
+    ledger.stage({ ...base, stage: "implement", harness: "claude-code", model: r.model, tokens_in: r.tokens_in, tokens_out: r.tokens_out, cost_usd: r.cost_usd, cost_kind: costKind, ms: r.wall_ms ?? r.duration_ms, outcome: r.ok ? "ok" : r.subtype, commit: committed.changed ? committed.sha : null, issue: umbrella, attempt, note: `${r.num_turns} turns; claude ${r.duration_ms} ms; cost basis ${r.cost_basis ?? "unknown"}${committed.changed ? "" : "; no file changed"}${r.ok ? "" : `; ${r.text.slice(0, 200)}`}` }, iId);
     stageIds.push(iId);
 
     // evaluate

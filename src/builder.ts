@@ -40,10 +40,16 @@ export interface BuilderResult {
   /** success | error_max_turns | error_during_execution | timeout | spawn_error | bad_output | … */
   subtype: string;
   text: string;
+  /** Claude Code's `total_cost_usd`: its own figure at list price (`cost_basis`), not a bill under a subscription. */
   cost_usd: number;
+  /** `modelUsage.<model>.costBasis` (real run, 2026-12-18: "list"). */
+  cost_basis?: string;
   tokens_in: number;
   tokens_out: number;
+  /** Claude Code's own `duration_ms` (real run: 13.1 s of a 14.3 s wall time). */
   duration_ms: number;
+  /** Wall time of the whole call, start-up included: what the ledger records as the stage's time. */
+  wall_ms?: number;
   num_turns: number;
   session_id: string | null;
   model: string;
@@ -84,11 +90,13 @@ export function parseBuilderOutput(stdout: string, model = BUILDER_MODEL): Omit<
   const u = (r.usage ?? {}) as Record<string, number>;
   const tokensIn = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
   const models = r.modelUsage && typeof r.modelUsage === "object" ? Object.keys(r.modelUsage) : [];
+  const basis = models.map((m) => r.modelUsage[m]?.costBasis).find((b: unknown) => typeof b === "string") as string | undefined;
   return {
     ok: r.is_error !== true && (r.subtype ?? "success") === "success",
     subtype: String(r.subtype ?? (r.is_error ? "error" : "success")),
     text: String(r.result ?? "").slice(0, 4_000),
     cost_usd: Number(r.total_cost_usd ?? 0) || 0,
+    ...(basis ? { cost_basis: basis } : {}),
     tokens_in: tokensIn,
     tokens_out: u.output_tokens ?? 0,
     duration_ms: typeof r.duration_ms === "number" ? r.duration_ms : undefined,
@@ -125,10 +133,11 @@ export function claudeCodeBuilder(opts: { bin?: string; model?: string } = {}): 
       child.on("close", (code) => {
         clearTimeout(timer);
         const parsed = parseBuilderOutput(out, model);
-        const duration_ms = parsed.duration_ms ?? Date.now() - t0;
-        if (timedOut) return resolve({ ...parsed, ok: false, subtype: "timeout", duration_ms, text: `stopped at the ${req.timeoutMs} ms limit. ${parsed.text}`.trim() });
-        if (code !== 0 && parsed.subtype === "bad_output") return resolve({ ...parsed, duration_ms, text: `exit ${code}: ${err.slice(-1_500)}` });
-        resolve({ ...parsed, duration_ms });
+        const wall_ms = Date.now() - t0;
+        const duration_ms = parsed.duration_ms ?? wall_ms;
+        if (timedOut) return resolve({ ...parsed, ok: false, subtype: "timeout", duration_ms, wall_ms, text: `stopped at the ${req.timeoutMs} ms limit. ${parsed.text}`.trim() });
+        if (code !== 0 && parsed.subtype === "bad_output") return resolve({ ...parsed, duration_ms, wall_ms, text: `exit ${code}: ${err.slice(-1_500)}` });
+        resolve({ ...parsed, duration_ms, wall_ms });
       });
     });
 }
