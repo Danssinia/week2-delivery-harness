@@ -26,6 +26,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { BuilderRunner } from "./builder.js";
 import { examine, saveHoldouts, type Check, type Examined } from "./checks.js";
+import type { DeliveryContract } from "./delivery-contract.js";
 import { evaluateProduct } from "./evaluate.js";
 import { runGate, type GateRecord } from "./gate.js";
 import type { Ledger } from "./ledger.js";
@@ -183,6 +184,8 @@ export interface ChangeInput {
   implementTimeoutMs?: number;
   /** harness/world-samples.json text (the same the examiner and builder got for v1). */
   samples?: string;
+  /** The shared delivery contract from v1. */
+  contract?: DeliveryContract;
 }
 
 export interface ChangeOutcome {
@@ -237,7 +240,7 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
 
   // 2. checks: keep v1's for decisions that did not change; new ones for the changed and new.
   const kept = i.checks.filter((c) => c.rules.every((x) => !touched.includes(x) && !applied.removed.includes(x)) && !c.author.startsWith("derived"));
-  const examined: Examined = await examine({ models: d.examinerModels, ledger: d.ledger, logger: d.logger, runId: i.runId, samples: i.samples, only: touched, existing: kept }, v2, i.worldTools);
+  const examined: Examined = await examine({ models: d.examinerModels, ledger: d.ledger, logger: d.logger, runId: i.runId, samples: i.samples, only: touched, existing: kept, contract: i.contract }, v2, i.worldTools);
   saveHoldouts(i.holdoutDir, productId, v2.mold_version, examined);
   await publishChecks(d.repos, i.home, v2, examined).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
   timeline.checks_ms = at();

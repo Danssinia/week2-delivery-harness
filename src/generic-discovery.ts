@@ -29,6 +29,7 @@
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Discover, DiscoveryContext } from "./build-job.js";
+import { briefText } from "./delivery-contract.js";
 import { answerText, isPracticeRun, isUsableAnswer, peopleFrom, PRACTICE_SUBDIR, type Person } from "./discovery.js";
 import type { Ledger } from "./ledger.js";
 import type { Logger } from "./log.js";
@@ -109,6 +110,26 @@ export interface QaLine {
 /** A scheduled background line, not an answer (Halden run 1: "At 09:00: Return requests went up …"). */
 const BACKGROUND = /^\W*at \d{1,2}:\d{2}\b/i;
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
+
+const STOP = new Set("a an the and or of to in on for at by with from is are be do does did what which who how when where why should would could must can will any each every this that these those it its your you we our there their per if than then as about into".split(" "));
+/** The content words of a question (lower case, simple plural cut). */
+export function contentWords(q: string): Set<string> {
+  return new Set(q.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w)).map((w) => w.replace(/(ies)$/, "y").replace(/s$/, "")));
+}
+/** Word overlap of two questions (Jaccard): 1 is the same question, 0 shares nothing. */
+export function similarity(a: string, b: string): number {
+  const x = contentWords(a);
+  const y = contentWords(b);
+  if (!x.size || !y.size) return 0;
+  let both = 0;
+  for (const w of x) if (y.has(w)) both++;
+  return both / (x.size + y.size - both);
+}
+/** DEFAULT: a question this close to one already asked of the same person is not asked again. */
+export const NEAR_DUPLICATE = 0.6;
+/** DEFAULT: after this many repeats of an answer, a person gets no follow-ups; after REPEATS_STOP_ALL, no questions. */
+export const REPEATS_STOP_FOLLOWUPS = 1;
+export const REPEATS_STOP_ALL = 3;
 
 /** The planned checklist questions, per person (only ids that view lists). */
 export function topicQueue(people: Person[]): Array<{ person: string; question: string; source: string }> {
@@ -202,10 +223,9 @@ export interface DiscoveryOutcome {
   stageId: string;
 }
 
+/** The client's brief (`view.scenario.instruction_md`; it was missed before 2026-12-18: view has no `brief` key). */
 function briefOf(view: Record<string, unknown>): string {
-  const b = view.brief ?? (view.scenario as Record<string, unknown> | undefined)?.brief ?? view.description;
-  const text = typeof b === "string" ? b : b ? JSON.stringify(b) : "";
-  return text.slice(0, 6_000);
+  return briefText(view).slice(0, 6_000);
 }
 
 const data = (label: string, body: string) => `<data name="${label}">\n${body.replace(/<\/?data[^>]*>/gi, "")}\n</data>`;
@@ -237,6 +257,8 @@ export async function runDiscovery(o: GenericDiscoveryOptions, input: DiscoveryI
   const tools = input.tools ?? [];
   const lines: QaLine[] = [];
   const asked = new Set<string>();
+  /** How often each person has given an answer they gave before. */
+  const repeats = new Map<string, number>();
   let stoppedEarly: string | null = null;
 
   const canAsk = (): boolean => {
@@ -254,7 +276,21 @@ export async function runDiscovery(o: GenericDiscoveryOptions, input: DiscoveryI
   async function ask(person: string, question: string, source: string): Promise<void> {
     const q = question.trim().slice(0, MAX_QUESTION_CHARS);
     const key = `${person}\u0000${norm(q)}`;
-    if (!q || !personIds.has(person) || asked.has(key) || !canAsk()) return;
+    if (!q || !personIds.has(person) || asked.has(key)) return;
+    // A person who keeps giving the same answer gets no follow-ups (then no questions at all).
+    const r = repeats.get(person) ?? 0;
+    const followUp = source === "plan" || source.startsWith("followup");
+    if (r >= REPEATS_STOP_ALL || (followUp && r >= REPEATS_STOP_FOLLOWUPS)) {
+      logger.event("discovery_skip_repeating_person", { ...ids, person, source, repeats: r, question: q });
+      return;
+    }
+    // Never a near-duplicate of a question already asked of the same person.
+    const earlier = lines.filter((l) => l.person === person).find((l) => similarity(l.question, q) >= NEAR_DUPLICATE);
+    if (earlier) {
+      logger.event("discovery_skip_near_duplicate", { ...ids, person, source, question: q, like: earlier.q });
+      return;
+    }
+    if (!canAsk()) return;
     asked.add(key);
     const askedAt = now();
     let answer: string | null = null;
@@ -278,6 +314,10 @@ export async function runDiscovery(o: GenericDiscoveryOptions, input: DiscoveryI
       ms: now() - askedAt,
     };
     lines.push(line);
+    if (answer) {
+      const a = norm(answer);
+      if (lines.some((l) => l !== line && l.person === person && l.answer && norm(l.answer) === a)) repeats.set(person, (repeats.get(person) ?? 0) + 1);
+    }
     appendFileSync(conversationPath, JSON.stringify(line) + "\n");
     logger.event("discovery_qa", { ...ids, q: line.q, person, source, usable: line.usable });
   }

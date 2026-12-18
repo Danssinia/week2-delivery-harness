@@ -35,10 +35,11 @@ function conn(script: Array<"ok" | "broken">): RelayConnection {
 }
 
 describe("relay reconnect waits", () => {
-  it("the defaults grow and stop at 60 s; a connection must stay up 60 s before the wait resets", () => {
-    expect(RECONNECT_BACKOFF_MS).toEqual([1_000, 2_000, 5_000, 10_000, 20_000, 30_000, 60_000]);
+  it("the defaults grow and stop at 20 s; a connection must stay up 30 s before the wait resets", () => {
+    expect(RECONNECT_BACKOFF_MS).toEqual([1_000, 2_000, 5_000, 10_000, 20_000]);
     expect(RECONNECT_BACKOFF_MS.every((v, i, a) => i === 0 || v > a[i - 1]!)).toBe(true);
-    expect(RECONNECT_STABLE_MS).toBe(60_000);
+    expect(Math.max(...RECONNECT_BACKOFF_MS)).toBe(20_000);
+    expect(RECONNECT_STABLE_MS).toBe(30_000);
   });
 
   it("failed connects wait longer each time, up to the cap", async () => {

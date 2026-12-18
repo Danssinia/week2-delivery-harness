@@ -17,7 +17,8 @@
 import { join } from "node:path";
 import type { BuilderRunner } from "./builder.js";
 import type { Clock } from "./build-job.js";
-import { examine, renderCoverage, saveHoldouts, type Examined } from "./checks.js";
+import { examine, reexamineSuspects, renderCoverage, sameFailureEveryTime, saveHoldouts, type Examined } from "./checks.js";
+import type { DeliveryContract } from "./delivery-contract.js";
 import { runGate, type GateRecord } from "./gate.js";
 import type { Ledger } from "./ledger.js";
 import type { Logger } from "./log.js";
@@ -172,6 +173,8 @@ export interface FirstReleaseInput {
   implementTimeoutMs?: number;
   /** harness/world-samples.json text: the same for the examiner and the builder. */
   samples?: string;
+  /** The shared delivery contract (also inside `samples`): checks outside it are dropped by code. */
+  contract?: DeliveryContract;
 }
 
 export interface FirstReleaseOutcome {
@@ -189,11 +192,30 @@ export async function buildFirstRelease(
 ): Promise<FirstReleaseOutcome> {
   const version = "1.0.0";
   const productId = i.mold.product_id;
-  const examined = await examine({ models: d.examinerModels, ledger: d.ledger, logger: d.logger, runId: i.runId, samples: i.samples }, i.mold, i.worldTools);
+  const examineOpts = { models: d.examinerModels, ledger: d.ledger, logger: d.logger, runId: i.runId, samples: i.samples, contract: i.contract };
+  let examined = await examine(examineOpts, i.mold, i.worldTools);
   saveHoldouts(i.holdoutDir, productId, i.mold.mold_version, examined);
   await publishChecks(d.repos, i.home, i.mold, examined).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
 
   const gates: GateRecord[] = [];
+  let reexamined = false;
+  /**
+   * Fix 5: after 2+ failed gates, a check that failed identically every time while all the
+   * harness's own safety checks (repeat, kill switch) passed is sent back to the examiner, once.
+   */
+  const maybeReexamine = async () => {
+    const failed = gates.filter((g) => !g.pass && !g.fallback);
+    if (reexamined || failed.length < 2) return;
+    const last = failed[failed.length - 1]!;
+    const safe = last.checks.filter((c) => c.author.startsWith("derived")).every((c) => c.passed === c.runs);
+    if (!safe) return;
+    const suspects = sameFailureEveryTime(failed);
+    if (!suspects.size) return;
+    reexamined = true;
+    examined = await reexamineSuspects(examineOpts, i.mold, i.worldTools, examined, suspects);
+    saveHoldouts(i.holdoutDir, productId, i.mold.mold_version, examined);
+    await publishChecks(d.repos, i.home, i.mold, examined).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
+  };
   const out = await runStageLoop(
     {
       ledger: d.ledger,
@@ -205,6 +227,7 @@ export async function buildFirstRelease(
         const wt = await d.repos.worktree(i.home.repo, sha);
         const { record, feedback } = await runGate({ ledger: d.ledger, logger: d.logger, models: d.productModels, runId: i.runId, recordsDir: d.gatesDir }, { productId, version, sha, worktree: wt, attempt, checks: examined.checks, coverage: examined.coverage, uncovered: examined.uncovered });
         gates.push(record);
+        if (!record.pass) await maybeReexamine();
         return { pass: record.pass, feedback, ref: record.id };
       },
     },

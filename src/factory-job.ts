@@ -44,6 +44,7 @@ import { collectWorldSamples, samplesFile } from "./world-samples.js";
 import { join } from "node:path";
 import { rememberWorldTools } from "./world-tools.js";
 import { retryRead } from "./setup-retry.js";
+import { briefText, contractFrom, type DeliveryContract } from "./delivery-contract.js";
 
 /** What a change order needs from the first build, kept per run and product. */
 export interface ProductContext {
@@ -54,6 +55,7 @@ export interface ProductContext {
   productKey: string;
   worldTools: Array<{ name: string; inputSchema?: Record<string, unknown> }>;
   samples: string;
+  contract?: DeliveryContract;
 }
 
 export interface FactoryJobOptions {
@@ -89,14 +91,28 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
     const productId = order.product_id;
     const productKey = runKey(order.run_id, productId);
     const world = createWorldClient({ access: factory, connect: o.connect, logger, context: ids, retryPausesMs: o.retryPausesMs, now, onRetry: (r) => void ledger.retry({ run_id: order.run_id, product_id: productId, kind: "world_call", what: r.tool, attempt: r.attempt, wait_ms: r.wait_ms, error: r.error, outcome: "retrying" }) });
-    const clock = expiryClock(order, now, logger, order.order_id);
+    const expiry = expiryClock(order, now, logger, order.order_id);
     const t0 = Date.parse(order.received_at) || now();
+    // The build phase's own limit, when view states it (`run.phase.real_limit_s`): the earlier of it and expires_at.
+    let phaseLimitMs: number | undefined;
+    const clock = {
+      leftMs: () => {
+        const a = expiry.leftMs();
+        const b = phaseLimitMs !== undefined ? t0 + phaseLimitMs - now() : undefined;
+        return a === undefined ? b : b === undefined ? a : Math.min(a, b);
+      },
+    };
     // Read-only setup steps: retried up to 3 times on a timeout, each time on a fresh session.
     const read = <T>(what: string, fn: () => Promise<T>) => retryRead(what, fn, { ledger, logger, runId: order.run_id, productId, reset: () => world.close(), ...o.setupRetry });
     try {
       setState("discovering", { stage: "view" });
       const view = await read("view", () => world.call("view"));
       logger.event("world_view", { ...ids, view });
+      const limitS = Number(((view.run as Record<string, unknown> | undefined)?.phase as Record<string, unknown> | undefined)?.real_limit_s);
+      if (Number.isFinite(limitS) && limitS > 0) {
+        phaseLimitMs = limitS * 1000;
+        logger.event("build_phase_limit", { ...ids, real_limit_s: limitS });
+      }
       const tools = await read("tools/list", () => world.listTools()).catch((err) => (logger.event("world_tools_failed", { ...ids, error: String(err) }), []));
       rememberWorldTools(memory, productKey, tools.map((t) => t.name));
       logger.event("world_tools", { ...ids, names: tools.map((t) => t.name) });
@@ -106,8 +122,7 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
       const sId = ledger.reserveStage(productId);
       const sT0 = now();
       const samples = await collectWorldSamples({ world, tools, view, logger, ids, read });
-      const samplesJson = samplesFile(samples);
-      ledger.stage({ run_id: order.run_id, product_id: productId, stage: "samples", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: now() - sT0, outcome: "ok", version: "1.0.0", note: `${samples.policy_pages.length} policy pages, ${samples.replies.length} sample replies (${samples.replies.map((r) => r.tool).join(", ") || "none"}), ${samplesJson.length} chars` }, sId);
+      ledger.stage({ run_id: order.run_id, product_id: productId, stage: "samples", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: now() - sT0, outcome: "ok", version: "1.0.0", note: `${samples.policy_pages.length} policy pages, ${samples.replies.length} sample replies (${samples.replies.map((r) => r.tool).join(", ") || "none"})` }, sId);
 
       // Discovery → mold v1.
       setState("discovering", { stage: "discovery" });
@@ -116,6 +131,13 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
         { order, world, view, clock, tools: tools.map((t) => t.name), policyPages: samples.policy_pages },
       );
 
+      // The shared delivery contract (brief + the mold's scheduled jobs), written into the samples
+      // file, which is then serialised ONCE: the examiner and the builder get the same text.
+      const contract = contractFrom(briefText(view), disc.mold);
+      samples.delivery_contract = contract;
+      const samplesJson = samplesFile(samples);
+      logger.event("delivery_contract", { ...ids, source: contract.source, deliveries: contract.deliveries.map((k) => k.kind), webhooks: contract.webhooks.map((w) => w.type) });
+
       // The product's home, then examine → build → gate → release (or the fallback).
       setState("building", { stage: "product repository" });
       const practice = isPracticeRun(order, view);
@@ -123,7 +145,7 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
       setState("building", { stage: "examine, build, gate" });
       const first = await buildFirstRelease(
         { repos: o.repos, manager: o.manager, ledger, logger, recordsPath: o.recordsPath, gatesDir: o.gatesDir, examinerModels: o.models.examiner, productModels: o.models.product, analyseModels: o.models.analyse, builder: o.builder },
-        { home, mold: disc.mold, runId: order.run_id, productKey, worldTools: tools, holdoutDir: o.holdoutDir, clock, samples: samplesJson, implementTimeoutMs: o.implementTimeoutMs },
+        { home, mold: disc.mold, runId: order.run_id, productKey, worldTools: tools, holdoutDir: o.holdoutDir, clock, samples: samplesJson, contract, implementTimeoutMs: o.implementTimeoutMs },
       );
       memory.put(CONTEXT, productKey, {
         home,
@@ -133,6 +155,7 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
         productKey,
         worldTools: tools,
         samples: samplesJson,
+        contract,
       } satisfies ProductContext);
 
       // mark_build_complete with the repository and the commit (relay: no webhook_url, no endpoints).
@@ -169,7 +192,7 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
         outcome: first.kind,
         commit: first.record.commit,
         version: first.record.version,
-        note: `samples ${ms("samples")} ms, discovery ${ms("discovery")} ms, examine ${ms("examine")} ms, implement ${ms("implement")} ms, evaluate ${ms("evaluate")} ms, gate ${ms("gate") + ms("gate-fallback")} ms; expires_at allowed ${Number.isFinite(window) && window > 0 ? `${Math.round(window / 1000)} s` : "no real limit"}`,
+        note: `phase limit ${phaseLimitMs ? `${phaseLimitMs / 1000} s (view)` : "not stated"}; samples ${ms("samples")} ms, discovery ${ms("discovery")} ms, examine ${ms("examine")} ms, implement ${ms("implement")} ms, evaluate ${ms("evaluate")} ms, gate ${ms("gate") + ms("gate-fallback")} ms; expires_at allowed ${Number.isFinite(window) && window > 0 ? `${Math.round(window / 1000)} s` : "no real limit"}`,
       });
       setState("live", { stage: "shift", release: first.record.version, note: first.kind === "fallback" ? "FALLBACK release live" : `mark_build_complete seq ${String(marked.seq ?? "?")}` });
     } catch (err) {
@@ -223,6 +246,7 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
           holdoutDir: o.holdoutDir,
           receivedAt: Date.parse(order.received_at) || now(),
           samples: ctx.samples,
+          contract: ctx.contract,
           implementTimeoutMs: o.implementTimeoutMs,
         },
       );

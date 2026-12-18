@@ -13,6 +13,7 @@
  *   can be given all of it. Secrets are masked.
  */
 import { firstArray, policyReadArgs } from "./build-job.js";
+import type { DeliveryContract } from "./delivery-contract.js";
 import { maskSecrets, type Logger } from "./log.js";
 import { MUTATING_TOOLS, type WorldClient } from "./world-client.js";
 
@@ -26,6 +27,8 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object
 export interface WorldSamples {
   note: string;
   made_at: string;
+  /** The delivery kinds, payloads and webhook types: the same contract for examiner and builder. */
+  delivery_contract?: DeliveryContract;
   policy_pages: Array<{ id: string; text: string }>;
   replies: Array<{ tool: string; args: Record<string, unknown>; reply: unknown }>;
 }

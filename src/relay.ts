@@ -132,20 +132,21 @@ export async function connectRelay(url: URL, relayKey: string): Promise<RelayCon
 }
 
 /**
- * DEFAULT: wait before reconnect attempt 1, 2, 3, …: growing, capped at 60 s (2026-12-18: a stuck
- * relay was hit every 250 ms–1 s; a reconnect storm must never hammer the server).
+ * DEFAULT: wait before reconnect attempt 1, 2, 3, …: growing, capped at 20 s. Rehearsal 01a28aa2
+ * (2026-12-18) showed a 60 s cap left the harness offline through a change order on a flaky link;
+ * 20 s still never hammers the server (at most 3 attempts a minute).
  */
-export const RECONNECT_BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 20_000, 30_000, 60_000];
+export const RECONNECT_BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 20_000];
 /** DEFAULT: a connection must stay healthy this long before the wait goes back to the start. */
-export const RECONNECT_STABLE_MS = 60_000;
+export const RECONNECT_STABLE_MS = 30_000;
 
 /**
  * A RelayPort that connects lazily. Only a really broken connection (see isBrokenConnection)
  * throws the session away; a timeout or a relay tool error on one call leaves it in place for
  * the other pollers. Several callers failing at once share one reconnect. Reconnects back off:
- * 1 s, 2 s, 5 s, 10 s, 20 s, 30 s, then every 60 s at most. The count goes back to zero only
- * after a connection has worked for `stableMs` (60 s): a connection that drops again right after
- * a reconnect keeps waiting longer instead of reconnecting at once.
+ * 1 s, 2 s, 5 s, 10 s, then every 20 s at most. The count goes back to zero only after a
+ * connection has worked for `stableMs` (30 s): a connection that drops again right after a
+ * reconnect keeps waiting longer instead of reconnecting at once.
  */
 export class ReconnectingRelay implements RelayPort {
   private current: Promise<RelayConnection> | undefined;
