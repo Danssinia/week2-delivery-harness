@@ -281,6 +281,61 @@ describe("a change order end to end", { timeout: 300_000 }, () => {
     }
   });
 
+  it("a change order's new check is wrong: it fails the same way twice, the examiner fixes it once, v1.1.0 is released", async () => {
+    // The second build keeps the fast path's src/policy.ts ($80) and rewrites only the product.
+    const s = setup([{ "src/product.ts": PRODUCT(), "src/policy.ts": POLICY(100) }, { "src/product.ts": PRODUCT() }]);
+    const key = `${RUN}/prod-c`;
+    const refund = (total: number, amount: number) => ({
+      title: `an order of $${total} is refunded ${amount}`,
+      rules: ["D1"],
+      money: true,
+      boundary: { limit: 0, side: "none" },
+      steps: [{ kind: "deliver", type: "ticket.created", payload_json: JSON.stringify({ order_id: "O-9" }), virtual_now: "2026-12-18T10:00:00Z" }],
+      world_json: JSON.stringify({ orders_get: { total } }),
+      expect: { status: ["handled"], calls: [{ tool: "payments_refund", args_json: JSON.stringify({ amount }), count: 1 }], forbidden_tools: ["teamchat_request_approval"], no_money: false },
+    });
+    let reexamineCalls = 0;
+    const base = examiner();
+    // v2's examiner adds a wrong check (a $60 order refunded 42); asked again, it fixes every suspect it is shown.
+    const wrongForV2: ReaderModel = {
+      name: "fake-examiner",
+      provider: "nvidia",
+      async generate(req, signal, report) {
+        if (req.system.includes("failed in exactly the same way")) {
+          reexamineCalls++;
+          const ids = (JSON.parse(/<data name="suspect_checks">\n([\s\S]*?)\n<\/data>/.exec(req.user)![1]!) as Array<{ id: string }>).map((c) => c.id);
+          return JSON.stringify({ revisions: ids.map((id) => ({ id, action: "fix", reason: "a $60 order is under the $80 limit: refunded in full (60)", check: refund(60, 60) })) });
+        }
+        const out = JSON.parse(await base.generate(req, signal, report)) as { checks: unknown[] };
+        if (req.user.includes("$80")) out.checks.push(refund(60, 42));
+        return JSON.stringify(out);
+      },
+    };
+    try {
+      const { home, holdoutDir, checks } = await v1(s);
+      const out = await runChangeOrder(
+        { ...s.deps, examinerModels: [wrongForV2], changeModels: [changeModel("limit")], reportLive: async (version, sha) => void s.reported.push({ version, sha }) },
+        { home, mold: MOLD, checks, changeOrderId: "chg-5", changeText: "The approval limit drops to $80.", runId: RUN, productKey: key, liveVersion: "1.0.0", worldTools: TOOLS, holdoutDir },
+      );
+      expect(out).toMatchObject({ ok: true, version: "1.1.0", path: "full" });
+      expect(out.gates.map((g) => g.pass)).toEqual([false, false, true]); // fast path, full build 1, full build 2
+      expect(reexamineCalls).toBe(1);
+      expect(s.reported).toEqual([{ version: "1.1.0", sha: out.record!.commit }]);
+      expect(s.manager.live(key)).toMatchObject({ version: "1.1.0" });
+      expect(readReleases(s.deps.recordsPath).map((r) => [r.version, r.kind])).toEqual([["1.0.0", "release"], ["1.1.0", "change"]]);
+      // Recorded: the ledger, the v2 holdouts, and COVERAGE.md in the checks repository.
+      expect(s.deps.ledger.read("prod-c", "stages").some((x) => x.stage === "re-examine" && x.outcome === "ok")).toBe(true);
+      const saved = loadHoldouts(join(holdoutDir, "prod-c", "checks-mold-v2.json")) as unknown as { revisions: Array<{ action: string }>; checks: Array<{ revised?: string }> };
+      expect(saved.revisions.length).toBeGreaterThan(0);
+      expect(saved.revisions.every((r) => r.action === "fixed")).toBe(true);
+      expect(saved.checks.some((c) => c.revised?.startsWith("a $60 order"))).toBe(true);
+      const checksRepo = s.remoteUrl(`${home.repo.full_name}-checks`);
+      expect(execFileSync("git", ["--git-dir", checksRepo, "show", "main:mold-v2/COVERAGE.md"]).toString()).toContain("## Re-examined checks");
+    } finally {
+      await s.manager.stopAll();
+    }
+  });
+
   it("when no build passes: v1.0.0 stays live, nothing is reported, the ledger says why", async () => {
     // v2 "forgets" the VIP rule, so its check fails every time.
     const s = setup([{ "src/product.ts": PRODUCT(), "src/policy.ts": POLICY(100) }, { "src/product.ts": PRODUCT() }]);

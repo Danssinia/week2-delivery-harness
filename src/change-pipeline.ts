@@ -36,7 +36,7 @@ import { withCallContext } from "./model-router.js";
 import { AREAS, renderMold, type Area, type Decision, type Mold } from "./mold.js";
 import { issuesFromMold } from "./mold-issues.js";
 import type { ProductHome } from "./product-home.js";
-import { publishChecks, releaseVersion, type ReleaseDeps } from "./release.js";
+import { publishChecks, releaseVersion, suspectReexaminer, type ReleaseDeps } from "./release.js";
 import type { ReleaseRecord } from "./releases.js";
 import { runStageLoop } from "./stage-loop.js";
 import type { ReaderModel } from "./ticket-reader.js";
@@ -240,15 +240,27 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
 
   // 2. checks: keep v1's for decisions that did not change; new ones for the changed and new.
   const kept = i.checks.filter((c) => c.rules.every((x) => !touched.includes(x) && !applied.removed.includes(x)) && !c.author.startsWith("derived"));
-  const examined: Examined = await examine({ models: d.examinerModels, ledger: d.ledger, logger: d.logger, runId: i.runId, samples: i.samples, only: touched, existing: kept, contract: i.contract }, v2, i.worldTools);
+  const examineOpts = { models: d.examinerModels, ledger: d.ledger, logger: d.logger, runId: i.runId, samples: i.samples, contract: i.contract };
+  let examined: Examined = await examine({ ...examineOpts, only: touched, existing: kept }, v2, i.worldTools);
   saveHoldouts(i.holdoutDir, productId, v2.mold_version, examined);
   await publishChecks(d.repos, i.home, v2, examined).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
   timeline.checks_ms = at();
 
+  const reexamine = suspectReexaminer({
+    examineOpts,
+    mold: v2,
+    worldTools: i.worldTools,
+    onRevised: async (next) => {
+      saveHoldouts(i.holdoutDir, productId, v2.mold_version, next);
+      await publishChecks(d.repos, i.home, v2, next).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
+    },
+  });
   const gate = async (sha: string, attempt: number) => {
     const wt = await d.repos.worktree(i.home.repo, sha);
     const g = await runGate({ ledger: d.ledger, logger: d.logger, models: d.productModels, runId: i.runId, recordsDir: d.gatesDir }, { productId, version, sha, worktree: wt, attempt, checks: examined.checks, coverage: examined.coverage, uncovered: examined.uncovered });
     gates.push(g.record);
+    // Fix 5 for change orders too: a check failing the same way on every build is re-examined once.
+    if (!g.record.pass) examined = (await reexamine(gates, examined)) ?? examined;
     return g;
   };
 

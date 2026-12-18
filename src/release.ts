@@ -17,7 +17,7 @@
 import { join } from "node:path";
 import type { BuilderRunner } from "./builder.js";
 import type { Clock } from "./build-job.js";
-import { examine, reexamineSuspects, renderCoverage, sameFailureEveryTime, saveHoldouts, type Examined } from "./checks.js";
+import { examine, reexamineSuspects, renderCoverage, sameFailureEveryTime, saveHoldouts, type Examined, type ExamineOptions } from "./checks.js";
 import type { DeliveryContract } from "./delivery-contract.js";
 import { runGate, type GateRecord } from "./gate.js";
 import type { Ledger } from "./ledger.js";
@@ -161,6 +161,33 @@ export async function publishChecks(repos: ProductRepos, home: ProductHome, mold
   return { repo: repo.full_name, sha };
 }
 
+/**
+ * Fix 5, shared by the first release and change orders: after 2+ failed gates, the checks that
+ * failed identically every time, while all the harness's own safety checks (repeat, kill switch)
+ * passed on the latest build, go back to the examiner ONCE per build. Returns the revised checks,
+ * or null when there is nothing to re-examine (or it was already done).
+ */
+export function suspectReexaminer(o: {
+  examineOpts: ExamineOptions;
+  mold: Mold;
+  worldTools: Tool[];
+  onRevised: (next: Examined) => Promise<void>;
+}): (gates: GateRecord[], current: Examined) => Promise<Examined | null> {
+  let done = false;
+  return async (gates, current) => {
+    const failed = gates.filter((g) => !g.pass && !g.fallback);
+    if (done || failed.length < 2) return null;
+    const last = failed[failed.length - 1]!;
+    if (!last.checks.filter((c) => c.author.startsWith("derived")).every((c) => c.passed === c.runs)) return null;
+    const suspects = sameFailureEveryTime(failed);
+    if (!suspects.size) return null;
+    done = true;
+    const next = await reexamineSuspects(o.examineOpts, o.mold, o.worldTools, current, suspects);
+    await o.onRevised(next);
+    return next;
+  };
+}
+
 export interface FirstReleaseInput {
   home: ProductHome;
   mold: Mold;
@@ -198,24 +225,15 @@ export async function buildFirstRelease(
   await publishChecks(d.repos, i.home, i.mold, examined).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
 
   const gates: GateRecord[] = [];
-  let reexamined = false;
-  /**
-   * Fix 5: after 2+ failed gates, a check that failed identically every time while all the
-   * harness's own safety checks (repeat, kill switch) passed is sent back to the examiner, once.
-   */
-  const maybeReexamine = async () => {
-    const failed = gates.filter((g) => !g.pass && !g.fallback);
-    if (reexamined || failed.length < 2) return;
-    const last = failed[failed.length - 1]!;
-    const safe = last.checks.filter((c) => c.author.startsWith("derived")).every((c) => c.passed === c.runs);
-    if (!safe) return;
-    const suspects = sameFailureEveryTime(failed);
-    if (!suspects.size) return;
-    reexamined = true;
-    examined = await reexamineSuspects(examineOpts, i.mold, i.worldTools, examined, suspects);
-    saveHoldouts(i.holdoutDir, productId, i.mold.mold_version, examined);
-    await publishChecks(d.repos, i.home, i.mold, examined).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
-  };
+  const reexamine = suspectReexaminer({
+    examineOpts,
+    mold: i.mold,
+    worldTools: i.worldTools,
+    onRevised: async (next) => {
+      saveHoldouts(i.holdoutDir, productId, i.mold.mold_version, next);
+      await publishChecks(d.repos, i.home, i.mold, next).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
+    },
+  });
   const out = await runStageLoop(
     {
       ledger: d.ledger,
@@ -227,7 +245,7 @@ export async function buildFirstRelease(
         const wt = await d.repos.worktree(i.home.repo, sha);
         const { record, feedback } = await runGate({ ledger: d.ledger, logger: d.logger, models: d.productModels, runId: i.runId, recordsDir: d.gatesDir }, { productId, version, sha, worktree: wt, attempt, checks: examined.checks, coverage: examined.coverage, uncovered: examined.uncovered });
         gates.push(record);
-        if (!record.pass) await maybeReexamine();
+        if (!record.pass) examined = (await reexamine(gates, examined)) ?? examined;
         return { pass: record.pass, feedback, ref: record.id };
       },
     },
