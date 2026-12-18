@@ -68,8 +68,13 @@ export interface ModelCallEntry {
 }
 
 export interface Ledger {
-  /** Writes one stage run; returns its id (e.g. "S3"). */
-  stage(entry: StageRunEntry): string;
+  /** Writes one stage run; returns its id (e.g. "S3"). Pass an id from `reserveStage` to use it. */
+  stage(entry: StageRunEntry, id?: string): string;
+  /**
+   * Takes the next stage id now, to be written later with `stage(entry, id)`: a commit message
+   * must name its ledger entry, and that entry must name the commit.
+   */
+  reserveStage(productId: string): string;
   /** Writes one model call; returns its id (e.g. "M12"). */
   modelCall(entry: ModelCallEntry): string;
   /** Reads a product's lines back (for RESULTS, checks and tests). */
@@ -92,15 +97,21 @@ export function createLedger(dir: string, now: () => Date = () => new Date()): L
 
   const fileOf = (productId: string | null, file: "stages" | "model-calls") => join(dir, ledgerFolder(productId), `${file}.jsonl`);
 
-  function append(productId: string | null, file: "stages" | "model-calls", prefix: string, entry: object): string {
-    const path = fileOf(productId, file);
+  function take(path: string): number {
     if (!next.has(path)) {
-      const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n").filter((l) => l.trim()).length : 0;
-      next.set(path, lines + 1);
+      const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n").filter((l) => l.trim()) : [];
+      // The highest id written so far (reserved ids may be written out of order).
+      const top = lines.reduce((m, l) => Math.max(m, Number(/"id":"[A-Z](\d+)"/.exec(l)?.[1] ?? 0)), 0);
+      next.set(path, Math.max(top, lines.length) + 1);
     }
     const n = next.get(path)!;
     next.set(path, n + 1);
-    const id = `${prefix}${n}`;
+    return n;
+  }
+
+  function append(productId: string | null, file: "stages" | "model-calls", prefix: string, entry: object, reserved?: string): string {
+    const path = fileOf(productId, file);
+    const id = reserved ?? `${prefix}${take(path)}`;
     mkdirSync(join(dir, ledgerFolder(productId)), { recursive: true });
     const line = maskSecrets({ id, at: now().toISOString(), ...entry }) as Record<string, unknown>;
     appendFileSync(path, JSON.stringify(line) + "\n");
@@ -109,7 +120,8 @@ export function createLedger(dir: string, now: () => Date = () => new Date()): L
 
   return {
     dir,
-    stage: (e) => append(e.product_id, "stages", "S", { ...e, cost_usd: roundUsd(e.cost_usd) }),
+    stage: (e, id) => append(e.product_id, "stages", "S", { ...e, cost_usd: roundUsd(e.cost_usd) }, id),
+    reserveStage: (productId) => `S${take(fileOf(productId, "stages"))}`,
     modelCall: (e) => append(e.product_id, "model-calls", "M", { ...e, cost_usd: roundUsd(e.cost_usd) }),
     read(productId, file) {
       const path = fileOf(productId, file);

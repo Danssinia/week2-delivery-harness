@@ -17,6 +17,7 @@
  */
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { GitHubError, type GitHubApp } from "./github-app.js";
@@ -62,11 +63,20 @@ export function repoNameFor(clientOrPrefix: string, runId: string): string {
   return `${slug}-${short}`;
 }
 
+/** HARNESS_WORKDIR, else ~/.local/share/delivery-harness/work (outside the harness repository). */
+export function defaultWorkdir(env: NodeJS.ProcessEnv = process.env): string {
+  return env.HARNESS_WORKDIR?.trim() || join(homedir(), ".local", "share", "delivery-harness", "work");
+}
+
 export interface ProductReposOptions {
   gh: GitHubApp;
   memory: Memory;
   logger: Logger;
-  /** Where working copies and version worktrees go. DEFAULT "work" (git-ignored). */
+  /**
+   * Where working copies and version worktrees go. DEFAULT `defaultWorkdir()`: OUTSIDE the harness
+   * repository, so the builder (confined to its working copy) can never reach the harness's files,
+   * its data folder or the hidden checks.
+   */
   workdir?: string;
   /** The push URL for a repository. DEFAULT https://github.com/<full_name>.git (tests: a local bare repo). */
   remoteUrl?: (fullName: string) => string;
@@ -74,7 +84,7 @@ export interface ProductReposOptions {
 
 export function createProductRepos(o: ProductReposOptions) {
   const { gh, memory, logger } = o;
-  const workdir = resolve(o.workdir ?? "work");
+  const workdir = resolve(o.workdir ?? defaultWorkdir());
   const remoteUrl = o.remoteUrl ?? ((full: string) => `https://github.com/${full}.git`);
 
   async function git(dir: string, args: string[], withToken = false): Promise<string> {

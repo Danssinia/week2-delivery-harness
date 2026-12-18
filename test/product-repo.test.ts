@@ -3,75 +3,17 @@
  * Nothing is sent to GitHub.
  */
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync, createVerify } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createVerify } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { privateKey, publicKey, setupRepos, tmp, TOKEN } from "./fake-github.js";
 import { describe, expect, it } from "vitest";
-import { appJwt, createGitHubApp, githubSettings, GitHubError } from "../src/github-app.js";
-import { memoryLogger } from "../src/log.js";
-import { openMemory } from "../src/memory.js";
+import { appJwt, githubSettings, GitHubError } from "../src/github-app.js";
 import { checkMold, type Mold } from "../src/mold.js";
 import { issuesFromMold } from "../src/mold-issues.js";
 import { setUpProductHome } from "../src/product-home.js";
-import { commitMessage, createProductRepos, parseCommitMessage, repoNameFor } from "../src/product-repo.js";
+import { commitMessage, parseCommitMessage, repoNameFor } from "../src/product-repo.js";
 import { readReleases, recordRelease, ReleaseNotOnRemote, renderReleasesMd, type ReleaseRecord } from "../src/releases.js";
-
-const TOKEN = "ghs_FAKEINSTALLATIONTOKEN_never_shown";
-const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
-
-/** A fake GitHub: tokens, the app, the bot user, repos, issues and commits. */
-function fakeGitHub(opts: { existingRepo?: boolean; commitsOnRemote?: (sha: string) => boolean } = {}) {
-  const calls: Array<{ method: string; path: string; auth: string; body?: any }> = [];
-  let issueNo = 0;
-  let tokens = 0;
-  const f = (async (url: string, init: RequestInit) => {
-    const path = url.replace("https://api.github.com", "");
-    const method = init.method ?? "GET";
-    const auth = String((init.headers as Record<string, string>).authorization).replace("Bearer ", "");
-    const body = init.body ? JSON.parse(String(init.body)) : undefined;
-    calls.push({ method, path, auth, body });
-    const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { status });
-    if (path.endsWith("/access_tokens")) return json(201, { token: `${TOKEN}${++tokens}`, expires_at: new Date(Date.now() + 3600_000).toISOString() });
-    if (path === "/app") return json(200, { slug: "test-harness" });
-    if (path.startsWith("/users/")) return json(200, { id: 4242, login: "test-harness[bot]" });
-    if (method === "POST" && path.startsWith("/orgs/")) {
-      if (opts.existingRepo) return json(422, { message: "Repository creation failed: name already exists on this account" });
-      return json(201, { full_name: `test-org/${body.name}`, html_url: `https://github.com/test-org/${body.name}` });
-    }
-    if (method === "GET" && /^\/repos\/[^/]+\/[^/]+$/.test(path)) return json(200, { full_name: path.slice(7), html_url: `https://github.com${path.slice(6)}` });
-    if (method === "POST" && path.endsWith("/issues")) return json(201, { number: ++issueNo });
-    if (method === "GET" && path.includes("/commits/")) {
-      const sha = path.split("/commits/")[1]!;
-      return (opts.commitsOnRemote ?? (() => true))(sha) ? json(200, { sha }) : json(404, { message: "No commit found" });
-    }
-    return json(404, { message: `fake: no route ${method} ${path}` });
-  }) as unknown as typeof fetch;
-  return { f, calls };
-}
-
-function tmp(p: string) {
-  return mkdtempSync(join(tmpdir(), p));
-}
-
-function setup(opts: Parameters<typeof fakeGitHub>[0] = {}) {
-  const gh = fakeGitHub(opts);
-  const app = createGitHubApp({ appId: "123", installationId: "456", org: "test-org", privateKey, fetch: gh.f });
-  const remotes = tmp("remotes-");
-  const remoteUrl = (full: string) => {
-    const bare = join(remotes, `${full.replace("/", "__")}.git`);
-    try {
-      execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare]);
-    } catch {
-      /* exists */
-    }
-    return bare;
-  };
-  const memory = openMemory(":memory:");
-  const { logger, events } = memoryLogger();
-  const repos = createProductRepos({ gh: app, memory, logger, workdir: tmp("work-"), remoteUrl });
-  return { gh, app, repos, memory, events, remoteUrl };
-}
 
 const MOLD: Mold = {
   mold_version: 1,
@@ -114,7 +56,7 @@ describe("the App's identity", () => {
   });
 
   it("caches the installation token, and keeps it out of error messages", async () => {
-    const { app, gh } = setup();
+    const { app, gh } = setupRepos();
     await app.api("GET", "/repos/test-org/x");
     await app.api("GET", "/repos/test-org/y");
     expect(gh.calls.filter((c) => c.path.endsWith("/access_tokens"))).toHaveLength(1);
@@ -159,7 +101,7 @@ describe("issues from the mold", () => {
 
 describe("a product's home (fake GitHub, local bare remote)", { timeout: 60_000 }, () => {
   it("creates the private repo, the mold issue, the mold commit as the bot naming issue + run + ledger, then the area issues", async () => {
-    const { repos, gh, remoteUrl } = setup();
+    const { repos, gh, remoteUrl } = setupRepos();
     const home = await setUpProductHome(repos, MOLD, { repoPrefix: "rehearsal-check", discoveryLedgerId: "S1" });
     expect(home.repo.full_name).toBe("test-org/rehearsal-check-abcd5678");
     const create = gh.calls.find((c) => c.method === "POST" && c.path === "/orgs/test-org/repos")!;
@@ -180,7 +122,7 @@ describe("a product's home (fake GitHub, local bare remote)", { timeout: 60_000 
   });
 
   it("is safe to run twice: one repo, the same issues, no second commit", async () => {
-    const { repos, gh } = setup();
+    const { repos, gh } = setupRepos();
     const a = await setUpProductHome(repos, MOLD, { repoPrefix: "rehearsal-check", discoveryLedgerId: "S1" });
     const b = await setUpProductHome(repos, MOLD, { repoPrefix: "rehearsal-check", discoveryLedgerId: "S1" });
     expect(gh.calls.filter((c) => c.method === "POST" && c.path.startsWith("/orgs/"))).toHaveLength(1);
@@ -190,13 +132,13 @@ describe("a product's home (fake GitHub, local bare remote)", { timeout: 60_000 
   });
 
   it("finds a repository that already exists (after a restart lost memory)", async () => {
-    const { repos } = setup({ existingRepo: true });
+    const { repos } = setupRepos({ existingRepo: true });
     const r = await repos.ensureRepo("rehearsal-check-x", "d");
     expect(r.full_name).toBe("test-org/rehearsal-check-x");
   });
 
   it("a later commit, a release tag, and a worktree that holds exactly the tagged commit", async () => {
-    const { repos, remoteUrl } = setup();
+    const { repos, remoteUrl } = setupRepos();
     const home = await setUpProductHome(repos, MOLD, { repoPrefix: "rehearsal-check", discoveryLedgerId: "S1" });
     const v1 = await repos.commit(home.repo, { "src/product.ts": "export const v = 1;\n" }, { title: "Implement approvals", issue: 2, runId: MOLD.run_id, ledgerId: "S5", stage: "implement" });
     await repos.tag(home.repo, "v1.0.0", v1.sha);
