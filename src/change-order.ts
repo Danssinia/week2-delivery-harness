@@ -26,7 +26,7 @@ import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
 import type { BuildContext, OrderRecord, WorldAccess } from "./order-flow.js";
 import { runKey } from "./run-scope.js";
-import { createWorldClient, WorldError, type WorldConnection } from "./world-client.js";
+import { createWorldClient, WorldError, type WorldClient, type WorldConnection } from "./world-client.js";
 
 /** DEFAULT: the guide's example version for a change. */
 export const CHANGE_VERSION = "1.1.0";
@@ -107,29 +107,8 @@ export function createChangeJob(opts: ChangeJobOptions) {
 
     // 2. report_change_live, at once.
     const world = createWorldClient({ access: factory, connect: opts.connect, logger, context: ids, retryPausesMs: opts.retryPausesMs });
-    const started = Date.now();
     try {
-      let reported: Record<string, unknown> | undefined;
-      for (let attempt = 1; !reported; attempt++) {
-        try {
-          reported = await world.call("report_change_live", { order_id: order.order_id, version: live.version }, { budgetMs: 60_000 });
-        } catch (err) {
-          const notComplete = err instanceof WorldError && err.code === "build_not_complete";
-          const lost = !(err instanceof WorldError);
-          if ((!notComplete && !lost) || Date.now() - started > patience) throw err;
-          const pause = pauses[Math.min(attempt - 1, pauses.length - 1)] ?? 5_000;
-          const marked = Boolean(memory.get(BUILD_MARKED, runKey(order.run_id, order.product_id)));
-          logger.event("change_report_retry", { ...ids, attempt, reason: notComplete ? "build_not_complete" : String(err).slice(0, 200), build_marked: marked, pause_ms: pause });
-          await sleep(pause);
-          // build_not_complete: wait for our own mark_build_complete before the next try.
-          while (notComplete && !memory.get(BUILD_MARKED, runKey(order.run_id, order.product_id)) && Date.now() - started <= patience) {
-            await sleep(pauses[0] ?? 1_000);
-          }
-        }
-      }
-      const rec = memory.get<ChangeOver>("change_over", runKey(order.run_id, order.order_id));
-      if (rec) memory.put("change_over", runKey(order.run_id, order.order_id), { ...rec, reported_at: new Date().toISOString(), report: reported });
-      logger.event("change_reported_live", { ...ids, version: live.version, result: reported, ms_after_arrival: Date.now() - Date.parse(order.received_at) });
+      const reported = await reportChangeLive({ world, memory, logger, order, version: live.version, pauses, patience, sleep });
       setState("live", { stage: "shift", release: live.version, note: `report_change_live seq ${String(reported.seq ?? "?")}` });
     } catch (err) {
       // The switch stays: version 2 is what Halden Trail asked for. Only the report failed.
@@ -139,4 +118,50 @@ export function createChangeJob(opts: ChangeJobOptions) {
       await world.close();
     }
   };
+}
+
+/**
+ * report_change_live with the factory client, at once; on build_not_complete it waits for our own
+ * mark_build_complete, and a lost answer is tried again, with growing pauses, up to `patience`.
+ * Used by the Wednesday shortcut and by the Friday change pipeline (src/change-pipeline.ts).
+ */
+export async function reportChangeLive(o: {
+  world: Pick<WorldClient, "call">;
+  memory: Memory;
+  logger: Logger;
+  order: Pick<OrderRecord, "order_id" | "run_id" | "product_id" | "received_at">;
+  version: string;
+  commitSha?: string;
+  pauses?: number[];
+  patience?: number;
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<Record<string, unknown>> {
+  const { memory, logger, order } = o;
+  const pauses = o.pauses ?? REPORT_PAUSES_MS;
+  const patience = o.patience ?? REPORT_PATIENCE_MS;
+  const sleep = o.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  const ids = { order_id: order.order_id, run_id: order.run_id, product_id: order.product_id };
+  const started = Date.now();
+  let reported: Record<string, unknown> | undefined;
+  for (let attempt = 1; !reported; attempt++) {
+    try {
+      reported = await o.world.call("report_change_live", { order_id: order.order_id, version: o.version, ...(o.commitSha ? { commit_sha: o.commitSha } : {}) }, { budgetMs: 60_000 });
+    } catch (err) {
+      const notComplete = err instanceof WorldError && err.code === "build_not_complete";
+      const lost = !(err instanceof WorldError);
+      if ((!notComplete && !lost) || Date.now() - started > patience) throw err;
+      const pause = pauses[Math.min(attempt - 1, pauses.length - 1)] ?? 5_000;
+      const marked = Boolean(memory.get(BUILD_MARKED, runKey(order.run_id, order.product_id)));
+      logger.event("change_report_retry", { ...ids, attempt, reason: notComplete ? "build_not_complete" : String(err).slice(0, 200), build_marked: marked, pause_ms: pause });
+      await sleep(pause);
+      // build_not_complete: wait for our own mark_build_complete before the next try.
+      while (notComplete && !memory.get(BUILD_MARKED, runKey(order.run_id, order.product_id)) && Date.now() - started <= patience) {
+        await sleep(pauses[0] ?? 1_000);
+      }
+    }
+  }
+  const rec = memory.get<ChangeOver>("change_over", runKey(order.run_id, order.order_id));
+  if (rec) memory.put("change_over", runKey(order.run_id, order.order_id), { ...rec, reported_at: new Date().toISOString(), report: reported });
+  logger.event("change_reported_live", { ...ids, version: o.version, result: reported, ms_after_arrival: Date.now() - Date.parse(order.received_at) });
+  return reported;
 }

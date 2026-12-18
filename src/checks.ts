@@ -306,6 +306,10 @@ export interface ExamineOptions {
   timeoutMs?: number;
   /** Real reply shapes from the practice services (piece 8), to make fixtures realistic. */
   samples?: Record<string, unknown>;
+  /** Only these decisions get new checks (a change order's changed and added ones). DEFAULT all. */
+  only?: string[];
+  /** Checks kept from before (a change order: the unchanged decisions' checks). Counted in coverage. */
+  existing?: Check[];
 }
 
 export interface Examined {
@@ -324,7 +328,10 @@ export async function examine(o: ExamineOptions, mold: Mold, worldTools: Array<{
   const stageId = o.ledger.reserveStage(productId);
   const t0 = Date.now();
   const tools = worldTools.map((t) => t.name);
-  const all: Check[] = [];
+  const all: Check[] = [...(o.existing ?? [])];
+  const nextId = () => all.reduce((m, c) => Math.max(m, Number(/^C(\d+)$/.exec(c.id)?.[1] ?? 0)), 0) + 1;
+  const only = o.only ? new Set(o.only) : null;
+  const mine = (ids: string[]) => (only ? ids.filter((x) => only.has(x)) : ids);
   const dropped: Examined["dropped"] = [];
   const models = new Set<string>();
 
@@ -345,20 +352,23 @@ export async function examine(o: ExamineOptions, mold: Mold, worldTools: Array<{
       return;
     }
     models.add(r.model);
-    const p = parseChecks(r.value.checks, mold, tools, r.model, all.length + 1);
+    const p = parseChecks(r.value.checks, mold, tools, r.model, nextId());
     all.push(...p.checks);
     dropped.push(...p.dropped);
   }
 
   const size = o.batch ?? 6;
-  for (let i = 0; i < mold.decisions.length; i += size) await ask(mold.decisions.slice(i, i + size), "Write 1 to 3 checks per decision above.");
+  const targets = only ? mold.decisions.filter((d) => only.has(d.id)) : mold.decisions;
+  for (let i = 0; i < targets.length; i += size) await ask(targets.slice(i, i + size), "Write 1 to 3 checks per decision above.");
   let cov = coverage(mold, all);
-  if (cov.uncovered.length) {
-    await ask(mold.decisions.filter((d) => cov.uncovered.includes(d.id)), `These decisions have no check yet: ${cov.uncovered.join(", ")}. Write at least one check for each.`);
+  const missing = mine(cov.uncovered);
+  if (missing.length) {
+    await ask(mold.decisions.filter((d) => missing.includes(d.id)), `These decisions have no check yet: ${missing.join(", ")}. Write at least one check for each.`);
     cov = coverage(mold, all);
   }
   // Boundaries: code finds every limit and asks for the sides still missing, naming the exact values.
-  let gaps = boundaryGaps(mold, all);
+  const boundaryMold = only ? { decisions: targets } : mold;
+  let gaps = boundaryGaps(boundaryMold, all);
   if (gaps.length) {
     const byLimit = limitsOf(mold);
     const lines = gaps.map((g) => {
@@ -367,7 +377,7 @@ export async function examine(o: ExamineOptions, mold: Mold, worldTools: Array<{
       return `- ${g.decision}, limit ${g.limit}: write ${g.missing.map((sd) => `"${sd}" (use ${l.unit === "money" ? `$${v[sd][0]!.toFixed(2)} = ${v[sd][1]} cents, whichever unit the tools use` : v[sd][0]})`).join(", ")}`;
     });
     await ask(mold.decisions.filter((d) => gaps.some((g) => g.decision === d.id)), `Boundary checks are missing. Write exactly these, each with its boundary field set:\n${lines.join("\n")}`);
-    gaps = boundaryGaps(mold, all);
+    gaps = boundaryGaps(boundaryMold, all);
     cov = coverage(mold, all);
   }
 
