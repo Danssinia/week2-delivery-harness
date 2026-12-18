@@ -131,23 +131,33 @@ export async function connectRelay(url: URL, relayKey: string): Promise<RelayCon
   };
 }
 
-/** DEFAULT: wait before reconnect attempt 1, 2, 3, …: fast first, then back off (capped at 15 s). */
-export const RECONNECT_BACKOFF_MS = [250, 1_000, 2_000, 4_000, 8_000, 15_000];
+/**
+ * DEFAULT: wait before reconnect attempt 1, 2, 3, …: growing, capped at 60 s (2026-12-18: a stuck
+ * relay was hit every 250 ms–1 s; a reconnect storm must never hammer the server).
+ */
+export const RECONNECT_BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 20_000, 30_000, 60_000];
+/** DEFAULT: a connection must stay healthy this long before the wait goes back to the start. */
+export const RECONNECT_STABLE_MS = 60_000;
 
 /**
  * A RelayPort that connects lazily. Only a really broken connection (see isBrokenConnection)
  * throws the session away; a timeout or a relay tool error on one call leaves it in place for
  * the other pollers. Several callers failing at once share one reconnect. Reconnects back off:
- * 250 ms, 1 s, 2 s, 4 s, 8 s, then every 15 s, and the count resets after any call succeeds.
+ * 1 s, 2 s, 5 s, 10 s, 20 s, 30 s, then every 60 s at most. The count goes back to zero only
+ * after a connection has worked for `stableMs` (60 s): a connection that drops again right after
+ * a reconnect keeps waiting longer instead of reconnecting at once.
  */
 export class ReconnectingRelay implements RelayPort {
   private current: Promise<RelayConnection> | undefined;
   private failures = 0;
+  private connectedAt = 0;
 
   constructor(
     private readonly connect: () => Promise<RelayConnection>,
     private readonly onEvent: (event: string, detail?: Record<string, unknown>) => void = () => {},
     private readonly backoffMs: number[] = RECONNECT_BACKOFF_MS,
+    private readonly stableMs: number = RECONNECT_STABLE_MS,
+    private readonly now: () => number = Date.now,
   ) {}
 
   private get(): Promise<RelayConnection> {
@@ -160,7 +170,10 @@ export class ReconnectingRelay implements RelayPort {
       })();
       this.current = p;
       p.then(
-        () => this.onEvent("relay_connected", { after_failures: this.failures, waited_ms: delay }),
+        () => {
+          this.connectedAt = this.now();
+          this.onEvent("relay_connected", { after_failures: this.failures, waited_ms: delay });
+        },
         (err) => {
           if (this.current === p) this.current = undefined;
           this.failures++;
@@ -185,7 +198,8 @@ export class ReconnectingRelay implements RelayPort {
     }
     try {
       const result = await fn(conn);
-      this.failures = 0;
+      // Back to the shortest wait only once this connection has proved stable.
+      if (this.failures > 0 && this.now() - this.connectedAt >= this.stableMs) this.failures = 0;
       return result;
     } catch (err) {
       if (isBrokenConnection(err) && this.current === pending) {

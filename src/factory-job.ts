@@ -43,6 +43,7 @@ import { createWorldClient, WorldError, type WorldConnection } from "./world-cli
 import { collectWorldSamples, samplesFile } from "./world-samples.js";
 import { join } from "node:path";
 import { rememberWorldTools } from "./world-tools.js";
+import { retryRead } from "./setup-retry.js";
 
 /** What a change order needs from the first build, kept per run and product. */
 export interface ProductContext {
@@ -72,6 +73,8 @@ export interface FactoryJobOptions {
   /** Change orders that arrive before the first build is done wait this long for it. DEFAULT 30 min. */
   changeWaitMs?: number;
   implementTimeoutMs?: number;
+  /** Overrides for the setup retries (tests: no real pauses). */
+  setupRetry?: { retries?: number; pausesMs?: number[]; attemptTimeoutMs?: number; sleep?: (ms: number) => Promise<void> };
   now?: () => number;
 }
 
@@ -85,14 +88,16 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
     const ids = { order_id: order.order_id, run_id: order.run_id };
     const productId = order.product_id;
     const productKey = runKey(order.run_id, productId);
-    const world = createWorldClient({ access: factory, connect: o.connect, logger, context: ids, retryPausesMs: o.retryPausesMs, now });
+    const world = createWorldClient({ access: factory, connect: o.connect, logger, context: ids, retryPausesMs: o.retryPausesMs, now, onRetry: (r) => void ledger.retry({ run_id: order.run_id, product_id: productId, kind: "world_call", what: r.tool, attempt: r.attempt, wait_ms: r.wait_ms, error: r.error, outcome: "retrying" }) });
     const clock = expiryClock(order, now, logger, order.order_id);
     const t0 = Date.parse(order.received_at) || now();
+    // Read-only setup steps: retried up to 3 times on a timeout, each time on a fresh session.
+    const read = <T>(what: string, fn: () => Promise<T>) => retryRead(what, fn, { ledger, logger, runId: order.run_id, productId, reset: () => world.close(), ...o.setupRetry });
     try {
       setState("discovering", { stage: "view" });
-      const view = await world.call("view");
+      const view = await read("view", () => world.call("view"));
       logger.event("world_view", { ...ids, view });
-      const tools = await world.listTools().catch((err) => (logger.event("world_tools_failed", { ...ids, error: String(err) }), []));
+      const tools = await read("tools/list", () => world.listTools()).catch((err) => (logger.event("world_tools_failed", { ...ids, error: String(err) }), []));
       rememberWorldTools(memory, productKey, tools.map((t) => t.name));
       logger.event("world_tools", { ...ids, names: tools.map((t) => t.name) });
 
@@ -100,7 +105,7 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
       setState("discovering", { stage: "world samples" });
       const sId = ledger.reserveStage(productId);
       const sT0 = now();
-      const samples = await collectWorldSamples({ world, tools, view, logger, ids });
+      const samples = await collectWorldSamples({ world, tools, view, logger, ids, read });
       const samplesJson = samplesFile(samples);
       ledger.stage({ run_id: order.run_id, product_id: productId, stage: "samples", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: now() - sT0, outcome: "ok", version: "1.0.0", note: `${samples.policy_pages.length} policy pages, ${samples.replies.length} sample replies (${samples.replies.map((r) => r.tool).join(", ") || "none"}), ${samplesJson.length} chars` }, sId);
 

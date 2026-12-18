@@ -85,7 +85,18 @@ export function argsFor(t: Tool, seen: unknown[], viewIds: string[]): Record<str
   return args;
 }
 
-export async function collectWorldSamples(o: { world: WorldClient; tools: Tool[]; view: Record<string, unknown>; logger: Logger; ids: Record<string, unknown>; maxCalls?: number; budgetMs?: number }): Promise<WorldSamples> {
+export async function collectWorldSamples(o: {
+  world: WorldClient;
+  tools: Tool[];
+  view: Record<string, unknown>;
+  logger: Logger;
+  ids: Record<string, unknown>;
+  maxCalls?: number;
+  budgetMs?: number;
+  /** Retries a read-only step on a timeout (src/setup-retry.ts); DEFAULT: one try. Used for the policy pages. */
+  read?: <T>(what: string, fn: () => Promise<T>) => Promise<T>;
+}): Promise<WorldSamples> {
+  const read = o.read ?? (<T>(_what: string, fn: () => Promise<T>) => fn());
   const deadline = Date.now() + (o.budgetMs ?? 30_000);
   const left = () => deadline - Date.now();
   const names = new Set(o.tools.map((t) => t.name));
@@ -94,14 +105,14 @@ export async function collectWorldSamples(o: { world: WorldClient; tools: Tool[]
   // Policy pages.
   if (names.has("policy_list")) {
     try {
-      const list = await o.world.call("policy_list", {}, { budgetMs: Math.min(10_000, left()) });
+      const list = await read("policy_list", () => o.world.call("policy_list", {}, { budgetMs: Math.min(10_000, left()) }));
       const readSchema = o.tools.find((t) => t.name === "policy_read")?.inputSchema;
       for (const entry of firstArray(list).slice(0, 8)) {
         if (left() < 2_000 || !names.has("policy_read")) break;
         const args = policyReadArgs(entry, readSchema);
         if (!args) continue;
         try {
-          const page = await o.world.call("policy_read", args, { budgetMs: Math.min(8_000, left()) });
+          const page = await read("policy_read", () => o.world.call("policy_read", args, { budgetMs: Math.min(8_000, left()) }));
           const text = typeof page.text === "string" ? page.text : typeof page.content === "string" ? page.content : typeof page.body === "string" ? page.body : JSON.stringify(page);
           samples.policy_pages.push({ id: String(Object.values(args)[0]), text: text.slice(0, 4_000) });
         } catch (err) {

@@ -69,6 +69,24 @@ export interface ModelCallEntry {
   note?: string;
 }
 
+/** One retry of a network step (plan: "log every retry in the ledger"). */
+export interface RetryEntry {
+  run_id: string | null;
+  product_id: string | null;
+  /** relay_reconnect | world_call | setup_read */
+  kind: string;
+  /** The tool or step retried (view, tools/list, policy_read, relay, …). */
+  what: string;
+  attempt: number;
+  /** How long it waits before the next try. */
+  wait_ms: number;
+  error: string;
+  /** retrying | gave_up | recovered */
+  outcome: string;
+}
+
+export type LedgerFile = "stages" | "model-calls" | "retries";
+
 export interface Ledger {
   /** Writes one stage run; returns its id (e.g. "S3"). Pass an id from `reserveStage` to use it. */
   stage(entry: StageRunEntry, id?: string): string;
@@ -79,8 +97,10 @@ export interface Ledger {
   reserveStage(productId: string): string;
   /** Writes one model call; returns its id (e.g. "M12"). */
   modelCall(entry: ModelCallEntry): string;
+  /** Writes one retry; returns its id (e.g. "R3"). In ledger/<product>/retries.jsonl. */
+  retry(entry: RetryEntry): string;
   /** Reads a product's lines back (for RESULTS, checks and tests). */
-  read(productId: string | null, file: "stages" | "model-calls"): Array<Record<string, unknown>>;
+  read(productId: string | null, file: LedgerFile): Array<Record<string, unknown>>;
   /** Dollars spent with one provider since `sinceMs`, over every product's model-calls file (all runs). */
   spentSince(provider: string, sinceMs: number): number;
   readonly dir: string;
@@ -99,7 +119,7 @@ export function createLedger(dir: string, now: () => Date = () => new Date()): L
   /** Next number per file, counted from the file once, then kept in memory. */
   const next = new Map<string, number>();
 
-  const fileOf = (productId: string | null, file: "stages" | "model-calls") => join(dir, ledgerFolder(productId), `${file}.jsonl`);
+  const fileOf = (productId: string | null, file: LedgerFile) => join(dir, ledgerFolder(productId), `${file}.jsonl`);
 
   function take(path: string): number {
     if (!next.has(path)) {
@@ -113,7 +133,7 @@ export function createLedger(dir: string, now: () => Date = () => new Date()): L
     return n;
   }
 
-  function append(productId: string | null, file: "stages" | "model-calls", prefix: string, entry: object, reserved?: string): string {
+  function append(productId: string | null, file: LedgerFile, prefix: string, entry: object, reserved?: string): string {
     const path = fileOf(productId, file);
     const id = reserved ?? `${prefix}${take(path)}`;
     mkdirSync(join(dir, ledgerFolder(productId)), { recursive: true });
@@ -127,6 +147,7 @@ export function createLedger(dir: string, now: () => Date = () => new Date()): L
     stage: (e, id) => append(e.product_id, "stages", "S", { ...e, cost_usd: roundUsd(e.cost_usd) }, id),
     reserveStage: (productId) => `S${take(fileOf(productId, "stages"))}`,
     modelCall: (e) => append(e.product_id, "model-calls", "M", { ...e, cost_usd: roundUsd(e.cost_usd) }),
+    retry: (e) => append(e.product_id, "retries", "R", { ...e, error: e.error.slice(0, 300) }),
     spentSince(provider, sinceMs) {
       if (!existsSync(dir)) return 0;
       let total = 0;

@@ -110,6 +110,11 @@ export interface WorldClient {
 export const RETRY_PAUSES_MS = [500, 1_000, 2_000, 4_000];
 /** DEFAULT: one world call may take up to 30 s in all, retries included. */
 export const DEFAULT_BUDGET_MS = 30_000;
+/**
+ * DEFAULT: the most time opening a world session may take inside one attempt. Before 2026-12-18 a
+ * stuck connect waited the MCP SDK's own 60 s, past the call's whole budget, so it was never retried.
+ */
+export const CONNECT_TIMEOUT_MS = 20_000;
 
 /** The reply's body: structuredContent, or the JSON in its first text content. */
 function body(r: RawToolResult): { value: unknown; text?: string } {
@@ -250,7 +255,10 @@ export interface WorldClientOptions {
   /** Extra fields for every world_call log event (e.g. order_id, request_id). */
   context?: Record<string, unknown>;
   onCall?: (e: WorldCallEvent & { args: Record<string, unknown> }) => void;
+  /** Called on every retry (the ledger's retries.jsonl). */
+  onRetry?: (r: { tool: string; attempt: number; wait_ms: number; error: string }) => void;
   retryPausesMs?: number[];
+  connectTimeoutMs?: number;
   now?: () => number;
 }
 
@@ -295,7 +303,17 @@ export function createWorldClient(opts: WorldClientOptions): WorldClient {
         attempts++;
         const left = budget - (now() - started);
         try {
-          const c = await connection();
+          const connectLimit = Math.max(1_000, Math.min(opts.connectTimeoutMs ?? CONNECT_TIMEOUT_MS, left));
+          let connectTimer: ReturnType<typeof setTimeout> | undefined;
+          const c = await Promise.race([
+            connection(),
+            new Promise<never>((_, rej) => {
+              connectTimer = setTimeout(() => {
+                conn = undefined;
+                rej(new Error(`world connect timed out after ${connectLimit} ms`));
+              }, connectLimit);
+            }),
+          ]).finally(() => clearTimeout(connectTimer));
           const raw = await c.callTool(tool, sent, Math.max(1_000, Math.min(o.attemptTimeoutMs ?? left, left)));
           // structuredContent when there is one (the text content repeats it), else the content.
           const reply = raw.structuredContent !== undefined ? { structuredContent: raw.structuredContent, isError: raw.isError } : raw;
@@ -309,6 +327,7 @@ export function createWorldClient(opts: WorldClientOptions): WorldClient {
           if (isRetryable(err) && leftAfterPause > 1_000) {
             const network = !is503(err);
             logger.event(network ? "world_retry_network" : "world_retry_503", { ...opts.context, role: access.role, tool, attempt: attempts, pause_ms: pause, ...(network ? { error: String(err).slice(0, 200) } : {}) });
+            opts.onRetry?.({ tool, attempt: attempts, wait_ms: pause, error: String(err).slice(0, 200) });
             if (!(err instanceof WorldError)) conn = undefined; // transport-level trouble: new session
             await new Promise((r) => setTimeout(r, pause));
             continue;

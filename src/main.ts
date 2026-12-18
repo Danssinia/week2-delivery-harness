@@ -110,7 +110,13 @@ async function main() {
   const webhook = createWebhookHandler({ memory, logger, desk: handlers });
   const relay = new ReconnectingRelay(
     () => connectRelay(config.relayUrl, config.relayKey),
-    (event, detail) => logger.event(event, { url: config.relayUrl.href, ...detail }),
+    (event, detail) => {
+      logger.event(event, { url: config.relayUrl.href, ...detail });
+      // Every relay reconnect is a retry in the ledger (ledger/_harness/retries.jsonl).
+      if (event === "relay_connect_failed" || event === "relay_dropped") {
+        ledger.retry({ run_id: null, product_id: null, kind: "relay_reconnect", what: "relay", attempt: 0, wait_ms: Number(detail?.next_wait_ms ?? detail?.reconnect_in_ms ?? 0), error: String(detail?.error ?? ""), outcome: "retrying" });
+      }
+    },
   );
   const loop = new RelayLoop({
     relay,

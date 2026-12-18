@@ -46,13 +46,16 @@ const TOOLS = [
 ];
 
 /** The fake world: records every call with the role of its token; keeps money idempotent per key, as the real one does. */
-function fakeWorld() {
+function fakeWorld(o: { hangFirstView?: boolean } = {}) {
   const calls: Array<{ tool: string; args: Record<string, unknown>; role: "factory" | "app" }> = [];
   const refundsByKey = new Map<string, unknown>();
   const ok = (data: unknown): RawToolResult => ({ structuredContent: { ok: true, data, error: null } });
+  let views = 0;
   const handle = async (tool: string, args: Record<string, unknown>, token: string): Promise<RawToolResult> => {
     const role = token === FACTORY ? "factory" : "app";
     calls.push({ tool, args, role });
+    // 2026-12-18: the internet dropped for a minute and `view` never answered.
+    if (tool === "view" && o.hangFirstView && ++views === 1) return new Promise<RawToolResult>(() => {});
     switch (tool) {
       case "view":
         return ok({ brief: "Pantry boxes: refund small orders, approval for large ones. Example order O-1001.", personas: [{ id: "dev", display_name: "Dev Patel", role: "Finance lead" }, { id: "lu", display_name: "Lu Chen", role: "Support lead" }], phase: "build" });
@@ -277,6 +280,47 @@ describe("rehearsal, end to end with fakes", { timeout: 300_000 }, () => {
       process.env.E2E_TIMING_OUT && writeFileSync(process.env.E2E_TIMING_OUT, JSON.stringify(timing, null, 2));
       for (const s of ["samples", "discovery", "examine", "analyse", "plan", "implement", "evaluate", "gate", "build-phase", "change", "change-live"]) expect(stages.some((x) => x.stage === s), s).toBe(true);
       expect(events.some((e) => e.event === "version_switch")).toBe(true);
+    } finally {
+      await manager.stopAll();
+    }
+  });
+});
+
+describe("rehearsal: a network drop during setup", { timeout: 300_000 }, () => {
+  it("view hangs once: retried on a fresh session, the order still goes live, and the retry is in the ledger", async () => {
+    const world = fakeWorld({ hangFirstView: true });
+    const gh = setupRepos();
+    const memory = openMemory(":memory:");
+    const { logger } = memoryLogger();
+    const ledger = createLedger(tmp("ledger-"));
+    const guard = createModelGuard({ memory, budgetUsd: 1 });
+    const fm = fakeModels();
+    const r = (purpose: string) => [routed(fm.model, { purpose, ledger, guard })];
+    const builder = async (req: BuilderRequest): Promise<BuilderResult> => {
+      mkdirSync(join(req.cwd, "src"), { recursive: true });
+      writeFileSync(join(req.cwd, "src", "product.ts"), PRODUCT);
+      writeFileSync(join(req.cwd, "src", "policy.ts"), POLICY(100));
+      return { ok: true, subtype: "success", text: "built", cost_usd: 0.05, tokens_in: 1, tokens_out: 1, duration_ms: 1, num_turns: 1, session_id: null, model: "claude-sonnet-5-5" };
+    };
+    let orders: OrderFlow | undefined;
+    const ops = createHarnessOps({ memory, logger, guard, models: r("product_read"), client: (runId, productId) => orders?.appClient(productId, runId ?? undefined) });
+    const manager = createVersionManager({ ops, logger, memory });
+    const job = createFactoryJob({
+      memory, logger, ledger, connect: world.connect, repos: gh.repos, manager, builder,
+      models: { discovery: r("discovery"), examiner: r("examine"), analyse: r("analyse"), product: r("product_read"), change: r("change") },
+      conversationsDir: tmp("conv-"), holdoutDir: tmp("hold-"), recordsPath: join(tmp("rel-"), "records.jsonl"), gatesDir: tmp("gates-"),
+      setupRetry: { attemptTimeoutMs: 300, sleep: async () => {} },
+    });
+    orders = createOrderFlow({ memory, logger, buildJob: job, connect: world.connect });
+    try {
+      await orders.tools.submit_order({ order_id: "ord-net", run_id: RUN, kind: "new_product", client_name: "Test Pantry", request_text: "Refunds.", virtual_now: "2026-12-18T08:00:00Z", world: { mcp_url: "https://world.fake/mcp", factory_token: FACTORY, app_token: APP, expires_at: new Date(Date.now() + 2 * 3600_000).toISOString() } }, { runId: RUN });
+      await orders.idle();
+      expect(await orders.tools.order_status({ order_id: "ord-net" }, { runId: RUN })).toMatchObject({ state: "live", release: "1.0.0" });
+      expect(world.calls.filter((c) => c.tool === "view")).toHaveLength(2);
+      const retries = ledger.read("ord-net", "retries");
+      expect(retries.map((x) => [x.kind, x.what, x.outcome])).toEqual([["setup_read", "view", "retrying"], ["setup_read", "view", "recovered"]]);
+      // Nothing that moves money was retried as a read.
+      expect(retries.every((x) => !/refund|payment|credit/.test(String(x.what)))).toBe(true);
     } finally {
       await manager.stopAll();
     }
