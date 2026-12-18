@@ -122,7 +122,7 @@ export function isAboutQuestion(answer: string, q: { expects?: "yes_no" | "numbe
 }
 
 /** ask_person's answer, wherever it is in the result (the shape is not documented). */
-function answerText(result: Record<string, unknown>): string | null {
+export function answerText(result: Record<string, unknown>): string | null {
   for (const k of ["answer", "reply", "text", "response", "content", "message"]) {
     if (typeof result[k] === "string") return result[k] as string;
   }

@@ -22,19 +22,25 @@ export interface Routing {
   fetch?: typeof fetch;
 }
 
-export function readerModelsFrom(settings: ReaderSettings, routing?: Routing): ReaderModel[] {
+/**
+ * `opts.purpose` names the calls in the ledger (DEFAULT "reader"); `opts.maxTokens` lets a longer
+ * job (discovery's mold) have longer answers than a ticket reading.
+ */
+export function readerModelsFrom(settings: ReaderSettings, routing?: Routing, opts: { purpose?: string; maxTokens?: number } = {}): ReaderModel[] {
   const models: ReaderModel[] = [];
-  const free = (m: ReaderModel) => (routing ? routed(m, { purpose: "reader", ledger: routing.ledger, guard: routing.guard }) : m);
+  const purpose = opts.purpose ?? "reader";
+  const free = (m: ReaderModel) => (routing ? routed(m, { purpose, ledger: routing.ledger, guard: routing.guard }) : m);
 
   const nvidiaKey = settings.nvidiaApiKey;
   if (nvidiaKey) {
-    for (const model of settings.nvidiaModels) models.push(free(nvidiaModel({ apiKey: nvidiaKey, model, thinkingOff: settings.nvidiaThinkingOff })));
+    for (const model of settings.nvidiaModels) models.push(free(nvidiaModel({ apiKey: nvidiaKey, model, thinkingOff: settings.nvidiaThinkingOff, maxTokens: opts.maxTokens })));
   }
   // OpenRouter is paid: only ever used through the router (budget + kill switch), never bare.
   const or = routing?.router.openrouter;
   if (routing && or) {
-    const m = openRouterModel({ apiKey: or.apiKey, model: or.model, maxTokens: or.maxTokens, fetch: routing.fetch });
-    models.push(routed(m, { purpose: "reader", ledger: routing.ledger, guard: routing.guard, price: or.price, maxOutTokens: or.maxTokens }));
+    const maxTokens = Math.max(or.maxTokens, opts.maxTokens ?? 0);
+    const m = openRouterModel({ apiKey: or.apiKey, model: or.model, maxTokens, fetch: routing.fetch });
+    models.push(routed(m, { purpose, ledger: routing.ledger, guard: routing.guard, price: or.price, maxOutTokens: maxTokens }));
   }
   const geminiKey = settings.apiKey;
   if (geminiKey) {

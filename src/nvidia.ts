@@ -26,12 +26,14 @@ export interface NvidiaOptions {
   model: string;
   /** Sends `chat_template_kwargs: {enable_thinking: false}`. DEFAULT true. */
   thinkingOff?: boolean;
+  /** The most tokens one answer may use. DEFAULT 1024 (a ticket reading); a mold needs more. */
+  maxTokens?: number;
   endpoint?: string;
   fetch?: typeof fetch;
 }
 
 export function nvidiaModel(opts: NvidiaOptions): ReaderModel {
-  const { apiKey, model, thinkingOff = true, endpoint = NVIDIA_ENDPOINT, fetch: doFetch = fetch } = opts;
+  const { apiKey, model, thinkingOff = true, maxTokens = 1024, endpoint = NVIDIA_ENDPOINT, fetch: doFetch = fetch } = opts;
   const url = `${endpoint}/chat/completions`;
 
   return {
@@ -50,7 +52,7 @@ export function nvidiaModel(opts: NvidiaOptions): ReaderModel {
         temperature: 0.01,
         top_p: 0.01,
         seed: 42,
-        max_tokens: 1024,
+        max_tokens: maxTokens,
         stream: false,
         ...(thinkingOff ? { chat_template_kwargs: { enable_thinking: false } } : {}),
       };

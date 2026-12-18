@@ -17,6 +17,7 @@ import type { DeliveryTools } from "../deliver.js";
 import type { Logger } from "../log.js";
 import type { Memory } from "../memory.js";
 import type { ModelGuard } from "../model-guard.js";
+import { firstJson } from "../model-json.js";
 import { withCallContext } from "../model-router.js";
 import { runKey } from "../run-scope.js";
 import type { ReaderModel } from "../ticket-reader.js";
@@ -80,27 +81,9 @@ export function createHarnessOps(o: HarnessOpsOptions): HarnessOps {
 
   async function read(scope: OpScope, req: { system: string; user: string; schema: object }): Promise<ReadResult> {
     if (guard.killed(scope.run_id)) return { ok: false, reason: "killed" };
-    if (models.length === 0) return { ok: false, reason: "no_model" };
-    const failures: string[] = [];
-    return withCallContext({ run_id: scope.run_id, product_id: scope.product_id, ref: scope.ref, purpose: "product_read" }, async () => {
-      for (const m of models) {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), readTimeoutMs);
-        try {
-          const text = await Promise.race([
-            m.generate(req, ctrl.signal),
-            new Promise<never>((_, rej) => ctrl.signal.addEventListener("abort", () => rej(new Error("timeout")))),
-          ]);
-          const body = text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
-          return { ok: true as const, value: JSON.parse(body), model: m.name };
-        } catch (err) {
-          failures.push(`${m.name}: ${String((err as Error).message).slice(0, 120)}`);
-        } finally {
-          clearTimeout(timer);
-        }
-      }
-      return { ok: false as const, reason: `no model answered: ${failures.join("; ")}`.slice(0, 1_000) };
-    });
+    return withCallContext({ run_id: scope.run_id, product_id: scope.product_id, ref: scope.ref, purpose: "product_read" }, () =>
+      firstJson(models, req, { timeoutMs: readTimeoutMs }),
+    );
   }
 
   return async (op, args, scope) => {
