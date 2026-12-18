@@ -170,7 +170,8 @@ export interface FirstReleaseInput {
   clock?: Clock;
   maxRetries?: number;
   implementTimeoutMs?: number;
-  samples?: Record<string, unknown>;
+  /** harness/world-samples.json text: the same for the examiner and the builder. */
+  samples?: string;
 }
 
 export interface FirstReleaseOutcome {
@@ -207,7 +208,7 @@ export async function buildFirstRelease(
         return { pass: record.pass, feedback, ref: record.id };
       },
     },
-    { home: i.home, mold: i.mold, runId: i.runId, version, worldTools: i.worldTools, clock: i.clock, maxRetries: i.maxRetries, implementTimeoutMs: i.implementTimeoutMs },
+    { home: i.home, mold: i.mold, runId: i.runId, version, worldTools: i.worldTools, clock: i.clock, maxRetries: i.maxRetries, implementTimeoutMs: i.implementTimeoutMs, samplesJson: i.samples },
   );
 
   if (out.ok && out.sha) {

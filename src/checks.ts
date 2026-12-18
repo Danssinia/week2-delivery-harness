@@ -304,8 +304,8 @@ export interface ExamineOptions {
   /** Decisions per examiner call (small batches keep answers within model output limits). DEFAULT 6. */
   batch?: number;
   timeoutMs?: number;
-  /** Real reply shapes from the practice services (piece 8), to make fixtures realistic. */
-  samples?: Record<string, unknown>;
+  /** The text of harness/world-samples.json (src/world-samples.ts): the same file the builder gets. */
+  samples?: string;
   /** Only these decisions get new checks (a change order's changed and added ones). DEFAULT all. */
   only?: string[];
   /** Checks kept from before (a change order: the unchanged decisions' checks). Counted in coverage. */
@@ -341,7 +341,7 @@ export async function examine(o: ExamineOptions, mold: Mold, worldTools: Array<{
       `<data name="decisions">\n${JSON.stringify(decisions)}\n</data>`,
       `<data name="scheduled_jobs">\n${JSON.stringify(mold.scheduled_jobs)}\n</data>`,
       `<data name="tools">\n${JSON.stringify(worldTools.map((t) => ({ name: t.name, input: t.inputSchema ?? {} })))}\n</data>`,
-      ...(o.samples ? [`<data name="sample_replies">\n${JSON.stringify(o.samples).slice(0, 8_000)}\n</data>`] : []),
+      ...(o.samples ? [`<data name="world_samples">\n${o.samples}\n</data>`, "Use the sample replies' real field names and shapes in world_json."] : []),
       note,
     ].join("\n\n");
     const r = await withCallContext({ run_id: o.runId, product_id: productId, ref: stageId, purpose: "examine" }, () =>

@@ -48,3 +48,13 @@ export function readerModelsFrom(settings: ReaderSettings, routing?: Routing, op
   }
   return models;
 }
+
+/**
+ * The examiner's models: OpenRouter first when it is set (plan decision: a strong model from a
+ * different family than the builder, picked when the key arrives), then NVIDIA, then Gemini. All
+ * routed, with purpose "examine" and room for long answers.
+ */
+export function examinerModelsFrom(settings: ReaderSettings, routing: Routing, maxTokens = 8_192): ReaderModel[] {
+  const all = readerModelsFrom(settings, routing, { purpose: "examine", maxTokens });
+  return [...all.filter((m) => m.provider === "openrouter"), ...all.filter((m) => m.provider !== "openrouter")];
+}

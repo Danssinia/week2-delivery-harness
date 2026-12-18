@@ -74,14 +74,14 @@ export interface BuildJobOptions {
 }
 
 /** The first array found in a tool result (policy_list's list may be under any key). */
-function firstArray(v: Record<string, unknown>): unknown[] {
+export function firstArray(v: Record<string, unknown>): unknown[] {
   if (Array.isArray(v.value)) return v.value;
   for (const x of Object.values(v)) if (Array.isArray(x)) return x;
   return [];
 }
 
 /** Builds policy_read's arguments for one policy_list entry, using policy_read's input schema. */
-function policyReadArgs(entry: unknown, schema: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+export function policyReadArgs(entry: unknown, schema: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
   const props = Object.keys((schema?.properties as Record<string, unknown> | undefined) ?? {});
   const required = (schema?.required as string[] | undefined) ?? [];
   const argName = required[0] ?? props.find((p) => p !== "idempotency_key") ?? "policy_id";

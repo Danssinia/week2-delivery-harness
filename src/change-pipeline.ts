@@ -181,7 +181,8 @@ export interface ChangeInput {
   receivedAt?: number;
   maxRetries?: number;
   implementTimeoutMs?: number;
-  samples?: Record<string, unknown>;
+  /** harness/world-samples.json text (the same the examiner and builder got for v1). */
+  samples?: string;
 }
 
 export interface ChangeOutcome {
@@ -289,6 +290,7 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
         worldTools: i.worldTools,
         maxRetries: i.maxRetries,
         implementTimeoutMs: i.implementTimeoutMs,
+        samplesJson: i.samples,
         extraInstructions: `This is change order ${i.changeOrderId}. Change only what it needs; keep every other decision working.\nThe change order: "${i.changeText}"\nChanged decisions: ${applied.changed.join(", ") || "none"}. New: ${applied.added.join(", ") || "none"}. Removed: ${applied.removed.join(", ") || "none"}.`,
       },
     );

@@ -1,64 +1,111 @@
 /**
- * Starts the harness: reads the environment, connects out to the relay, and runs the loop
- * until Ctrl+C. Refuses to start without SIMHOURS_RELAY_KEY.
+ * Starts the harness (Friday wiring, plan piece 8): reads the environment (and `.env` when present),
+ * connects out to the relay, and runs the loop until Ctrl+C.
+ *
+ *   submit_order (new product) → src/factory-job.ts: samples → discovery → mold → product repo (App)
+ *     → examine → stage loop (Claude Code, Sonnet) → gate → v1.0.0 or the fallback → mark_build_complete
+ *   submit_order (change) → src/change-pipeline.ts → v1.1.0 beside v1.0.0 → switch → report_change_live
+ *   deliver / webhooks → the live version's process (src/runtime/), which asks the harness for every
+ *     world call, model call and money move (kill switch, budget, exactly once, ledger).
+ *
+ * Refuses to start without SIMHOURS_RELAY_KEY, SIMHOURS_URL or the GitHub App settings. No key is
+ * ever printed: only the names of missing settings.
  */
-import { ConfigError, loadConfig } from "./config.js";
-import { createBuildJob } from "./build-job.js";
+import { existsSync } from "node:fs";
+import { claudeCodeBuilder } from "./builder.js";
+import { assertOutsideWorkdir, defaultHoldoutDir } from "./checks.js";
+import { ConfigError, loadConfig, readerSettings, routerSettings } from "./config.js";
 import { createDeliver } from "./deliver.js";
-import { createDiscovery } from "./discovery.js";
+import { createFactoryJob } from "./factory-job.js";
 import { createFrontDoor } from "./front-door.js";
+import { gitHubAppFrom, githubSettings } from "./github-app.js";
+import { createLedger } from "./ledger.js";
 import { fileLogger } from "./log.js";
 import { openMemory } from "./memory.js";
-import { createOrderFlow } from "./order-flow.js";
-import { readerSettings, routerSettings } from "./config.js";
-import { createLedger } from "./ledger.js";
 import { createModelGuard } from "./model-guard.js";
-import { readerModelsFrom } from "./reader-models.js";
-import { createRefundDesk } from "./refund-desk.js";
-import { createTicketReader } from "./ticket-reader.js";
-import { createWebhookHandler } from "./webhook.js";
-import { connectWorld } from "./world-client.js";
+import { createOrderFlow, type OrderFlow } from "./order-flow.js";
+import { createProductRepos, defaultWorkdir } from "./product-repo.js";
+import { examinerModelsFrom, readerModelsFrom } from "./reader-models.js";
 import { connectRelay, ReconnectingRelay } from "./relay.js";
 import { createItemHandler, RelayLoop, rememberReplies } from "./relay-loop.js";
+import { createHarnessOps } from "./runtime/harness-ops.js";
+import { createRuntimeHandlers } from "./runtime/runtime-handlers.js";
+import { createVersionManager } from "./runtime/versions.js";
+import { createWebhookHandler } from "./webhook.js";
+import { connectWorld } from "./world-client.js";
+
+function refuse(message: string): never {
+  console.error(`Refusing to start: ${message}`);
+  process.exit(1);
+}
 
 async function main() {
+  if (existsSync(".env")) process.loadEnvFile(".env");
   let config;
   try {
     config = loadConfig();
   } catch (err) {
-    if (err instanceof ConfigError) {
-      console.error(`Refusing to start: ${err.message}`);
-      process.exit(1);
-    }
+    if (err instanceof ConfigError) refuse(err.message);
     throw err;
   }
+  const gs = githubSettings();
+  if ("missing" in gs) refuse(`the GitHub App settings are missing: ${gs.missing.join(", ")} (see .env)`);
+  if (!existsSync(gs.privateKeyPath)) refuse("GITHUB_APP_PRIVATE_KEY_PATH does not point to a file");
 
   const logger = fileLogger(config.logDir);
   const memory = openMemory(config.dbPath);
-  logger.event("memory_opened", { path: config.dbPath });
-  const discover = createDiscovery({ memory, logger, conversationsDir: config.conversationsDir });
-  const buildJob = createBuildJob({ memory, logger, connect: connectWorld, discover });
-  const orders = createOrderFlow({ memory, logger, buildJob, connect: connectWorld });
-  const rs = readerSettings();
   const router = routerSettings();
   const ledger = createLedger(router.ledgerDir);
   const guard = createModelGuard({ memory, budgetUsd: router.runBudgetUsd });
-  logger.event("model_router", {
-    ledger_dir: router.ledgerDir,
-    run_budget_usd: router.runBudgetUsd,
-    openrouter: router.openrouter ? router.openrouter.model : `off: ${router.openrouterOff}`,
-  });
-  const reader = createTicketReader({
-    models: readerModelsFrom(rs, { ledger, guard, router }),
+  const rs = readerSettings();
+  const routing = { ledger, guard, router };
+  const models = {
+    product: readerModelsFrom(rs, routing, { purpose: "product_read" }),
+    discovery: readerModelsFrom(rs, routing, { purpose: "discovery", maxTokens: 4_096 }),
+    analyse: readerModelsFrom(rs, routing, { purpose: "analyse", maxTokens: 4_096 }),
+    change: readerModelsFrom(rs, routing, { purpose: "change", maxTokens: 4_096 }),
+    examiner: examinerModelsFrom(rs, routing),
+  };
+
+  const workdir = defaultWorkdir();
+  const holdoutDir = defaultHoldoutDir();
+  assertOutsideWorkdir(holdoutDir, workdir);
+  const repos = createProductRepos({ gh: gitHubAppFrom(gs), memory, logger, workdir });
+
+  // The live app: version processes that ask the harness for everything outside their own logic.
+  let orders: OrderFlow | undefined;
+  const ops = createHarnessOps({ memory, logger, guard, models: models.product, client: (runId, productId) => orders?.appClient(productId, runId ?? undefined) });
+  const manager = createVersionManager({ ops, logger, memory });
+  const handlers = createRuntimeHandlers(manager);
+
+  const job = createFactoryJob({
     memory,
     logger,
-    budgetMs: rs.budgetMs,
-    attemptTimeoutMs: rs.attemptTimeoutMs,
-    nvidiaBudgetMs: rs.nvidiaBudgetMs,
-    nvidiaAttemptTimeoutMs: rs.nvidiaAttemptTimeoutMs,
+    ledger,
+    connect: connectWorld,
+    repos,
+    manager,
+    builder: claudeCodeBuilder(),
+    models,
+    conversationsDir: config.conversationsDir,
+    holdoutDir,
+    recordsPath: "releases/records.jsonl",
+    gatesDir: "gates",
   });
-  // The refund desk gets the app-token client for the delivery's run and product, never the factory one.
-  const handlers = createRefundDesk({ memory, logger, reader, client: (runId, productId) => orders.appClient(productId, runId) });
+  orders = createOrderFlow({ memory, logger, buildJob: job, connect: connectWorld });
+
+  logger.event("harness_started", {
+    mode: "factory (Friday)",
+    github_org: gs.org,
+    workdir,
+    holdouts: holdoutDir,
+    ledger_dir: router.ledgerDir,
+    run_budget_usd: router.runBudgetUsd,
+    builder: "claude-code (sonnet, restricted)",
+    examiner: models.examiner.map((m) => m.name),
+    openrouter: router.openrouter ? router.openrouter.model : `off: ${router.openrouterOff}`,
+  });
+
   const deliver = createDeliver({ memory, logger, handlers });
   const webhook = createWebhookHandler({ memory, logger, desk: handlers });
   const relay = new ReconnectingRelay(
@@ -77,7 +124,8 @@ async function main() {
     if (stopping) process.exit(1); // second Ctrl+C: leave now
     stopping = true;
     logger.event("shutting_down");
-    await Promise.race([loop.stop().then(() => Promise.all([webhook.idle(), handlers.idle()])), new Promise((r) => setTimeout(r, 30_000))]);
+    await Promise.race([loop.stop().then(() => webhook.idle()), new Promise((r) => setTimeout(r, 30_000))]);
+    await manager.stopAll();
     await relay.close();
     memory.close();
     process.exit(0);

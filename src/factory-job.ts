@@ -1,0 +1,239 @@
+/**
+ * The order job for Friday (plan piece 8): what runs in the background after `submit_order`.
+ *
+ * New product:
+ *   view + tools/list → policy pages and practice samples (harness/world-samples.json) → generic
+ *   discovery (src/generic-discovery.ts) → mold v1 → product repository by the App
+ *   (src/product-home.ts) → examine, stage loop (Claude Code, Sonnet), gate
+ *   (src/release.ts buildFirstRelease) → v1.0.0 live, or the checked fallback → mark_build_complete
+ *   with the repository and the commit (the fallback is marked complete too, with a note).
+ * Change order:
+ *   the product's saved context → src/change-pipeline.ts (fast path or full build → gate →
+ *   v1.1.0 beside v1.0.0 → switch → report_change_live). The Wednesday settings switch is gone
+ *   from this path.
+ *
+ * Timing: discovery, build (implement/evaluate) and gate each write their own ledger lines; this job
+ * adds `samples` and a `build-phase` line with the total time from the order to
+ * mark_build_complete and the time `world.expires_at` allowed. The brief states no number for the
+ * build-phase limit ("this phase has a real-time limit and the run expires past it"); expires_at is
+ * the only figure we get, so it is the deadline everything checks.
+ *
+ * Only the factory token is used here; the live app reaches the services through the harness
+ * ops with the app token (src/runtime/harness-ops.ts).
+ */
+import type { BuilderRunner } from "./builder.js";
+import { expiryClock, OutOfTime } from "./build-job.js";
+import { BUILD_MARKED, reportChangeLive } from "./change-order.js";
+import { runChangeOrder } from "./change-pipeline.js";
+import { loadHoldouts } from "./checks.js";
+import { isPracticeRun } from "./discovery.js";
+import { runDiscovery } from "./generic-discovery.js";
+import type { Ledger } from "./ledger.js";
+import type { Logger } from "./log.js";
+import type { Memory } from "./memory.js";
+import type { Mold } from "./mold.js";
+import type { BuildJob, OrderRecord, WorldAccess } from "./order-flow.js";
+import { setUpProductHome, type ProductHome } from "./product-home.js";
+import type { ProductRepos } from "./product-repo.js";
+import { buildFirstRelease } from "./release.js";
+import { runKey } from "./run-scope.js";
+import type { VersionManager } from "./runtime/versions.js";
+import type { ReaderModel } from "./ticket-reader.js";
+import { createWorldClient, WorldError, type WorldConnection } from "./world-client.js";
+import { collectWorldSamples, samplesFile } from "./world-samples.js";
+import { join } from "node:path";
+import { rememberWorldTools } from "./world-tools.js";
+
+/** What a change order needs from the first build, kept per run and product. */
+export interface ProductContext {
+  home: ProductHome;
+  mold: Mold;
+  holdoutPath: string;
+  liveVersion: string;
+  productKey: string;
+  worldTools: Array<{ name: string; inputSchema?: Record<string, unknown> }>;
+  samples: string;
+}
+
+export interface FactoryJobOptions {
+  memory: Memory;
+  logger: Logger;
+  ledger: Ledger;
+  connect: (access: WorldAccess) => Promise<WorldConnection>;
+  repos: ProductRepos;
+  manager: VersionManager;
+  builder: BuilderRunner;
+  models: { discovery: ReaderModel[]; examiner: ReaderModel[]; analyse: ReaderModel[]; product: ReaderModel[]; change: ReaderModel[] };
+  conversationsDir: string;
+  holdoutDir: string;
+  recordsPath: string;
+  gatesDir?: string;
+  retryPausesMs?: number[];
+  /** Change orders that arrive before the first build is done wait this long for it. DEFAULT 30 min. */
+  changeWaitMs?: number;
+  implementTimeoutMs?: number;
+  now?: () => number;
+}
+
+const CONTEXT = "factory_product";
+
+export function createFactoryJob(o: FactoryJobOptions): BuildJob {
+  const { memory, logger, ledger } = o;
+  const now = o.now ?? Date.now;
+
+  async function newProduct(order: OrderRecord, factory: WorldAccess, setState: Parameters<BuildJob>[0]["setState"]) {
+    const ids = { order_id: order.order_id, run_id: order.run_id };
+    const productId = order.product_id;
+    const productKey = runKey(order.run_id, productId);
+    const world = createWorldClient({ access: factory, connect: o.connect, logger, context: ids, retryPausesMs: o.retryPausesMs, now });
+    const clock = expiryClock(order, now, logger, order.order_id);
+    const t0 = Date.parse(order.received_at) || now();
+    try {
+      setState("discovering", { stage: "view" });
+      const view = await world.call("view");
+      logger.event("world_view", { ...ids, view });
+      const tools = await world.listTools().catch((err) => (logger.event("world_tools_failed", { ...ids, error: String(err) }), []));
+      rememberWorldTools(memory, productKey, tools.map((t) => t.name));
+      logger.event("world_tools", { ...ids, names: tools.map((t) => t.name) });
+
+      // Policy pages and practice samples, before the mold: the same file for examiner and builder.
+      setState("discovering", { stage: "world samples" });
+      const sId = ledger.reserveStage(productId);
+      const sT0 = now();
+      const samples = await collectWorldSamples({ world, tools, view, logger, ids });
+      const samplesJson = samplesFile(samples);
+      ledger.stage({ run_id: order.run_id, product_id: productId, stage: "samples", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: now() - sT0, outcome: "ok", version: "1.0.0", note: `${samples.policy_pages.length} policy pages, ${samples.replies.length} sample replies (${samples.replies.map((r) => r.tool).join(", ") || "none"}), ${samplesJson.length} chars` }, sId);
+
+      // Discovery → mold v1.
+      setState("discovering", { stage: "discovery" });
+      const disc = await runDiscovery(
+        { memory, logger, ledger, conversationsDir: o.conversationsDir, models: o.models.discovery },
+        { order, world, view, clock, tools: tools.map((t) => t.name), policyPages: samples.policy_pages },
+      );
+
+      // The product's home, then examine → build → gate → release (or the fallback).
+      setState("building", { stage: "product repository" });
+      const practice = isPracticeRun(order, view);
+      const home = await setUpProductHome(o.repos, disc.mold, { repoPrefix: practice ? "rehearsal-check" : undefined, discoveryLedgerId: disc.stageId });
+      setState("building", { stage: "examine, build, gate" });
+      const first = await buildFirstRelease(
+        { repos: o.repos, manager: o.manager, ledger, logger, recordsPath: o.recordsPath, gatesDir: o.gatesDir, examinerModels: o.models.examiner, productModels: o.models.product, analyseModels: o.models.analyse, builder: o.builder },
+        { home, mold: disc.mold, runId: order.run_id, productKey, worldTools: tools, holdoutDir: o.holdoutDir, clock, samples: samplesJson, implementTimeoutMs: o.implementTimeoutMs },
+      );
+      memory.put(CONTEXT, productKey, {
+        home,
+        mold: disc.mold,
+        holdoutPath: join(o.holdoutDir, productId.replace(/[^A-Za-z0-9._-]/g, "_"), `checks-mold-v${disc.mold.mold_version}.json`),
+        liveVersion: first.record.version,
+        productKey,
+        worldTools: tools,
+        samples: samplesJson,
+      } satisfies ProductContext);
+
+      // mark_build_complete with the repository and the commit (relay: no webhook_url, no endpoints).
+      setState("deploying", { stage: "mark_build_complete", release: first.record.version });
+      const notes = first.kind === "fallback" ? `FALLBACK release: no build passed the hidden checks in time; every delivery goes to a person and no money moves. Gate ${first.record.gate}.` : `Built by the harness: ${first.attempts} build attempt(s), gate ${first.record.gate}.`;
+      const release = { product_id: productId, version: first.record.version, repo_url: first.record.repo_url, commit_sha: first.record.commit, notes };
+      let marked: Record<string, unknown> | undefined;
+      for (let attempt = 1; !marked; attempt++) {
+        try {
+          marked = await world.call("mark_build_complete", { order_id: order.order_id, release }, { budgetMs: 60_000 });
+        } catch (err) {
+          if (err instanceof WorldError || attempt >= 3) throw err;
+          await new Promise((r) => setTimeout(r, 1_000 * attempt));
+        }
+      }
+      memory.put(BUILD_MARKED, productKey, { order_id: order.order_id, version: first.record.version, seq: marked.seq ?? null, at: new Date().toISOString() });
+      logger.event("build_marked_complete", { ...ids, kind: first.kind, version: first.record.version, commit: first.record.commit, result: marked });
+
+      // The build phase as a whole, against what expires_at allowed.
+      const window = order.expires_at ? Date.parse(order.expires_at) - t0 : NaN;
+      const stages = ledger.read(productId, "stages");
+      const ms = (name: string) => stages.filter((x) => x.stage === name).reduce((a, x) => a + (Number(x.ms) || 0), 0);
+      ledger.stage({
+        run_id: order.run_id,
+        product_id: productId,
+        stage: "build-phase",
+        harness: "harness",
+        model: "none",
+        tokens_in: 0,
+        tokens_out: 0,
+        cost_usd: 0,
+        cost_kind: "free",
+        ms: now() - t0,
+        outcome: first.kind,
+        commit: first.record.commit,
+        version: first.record.version,
+        note: `samples ${ms("samples")} ms, discovery ${ms("discovery")} ms, examine ${ms("examine")} ms, implement ${ms("implement")} ms, evaluate ${ms("evaluate")} ms, gate ${ms("gate") + ms("gate-fallback")} ms; expires_at allowed ${Number.isFinite(window) && window > 0 ? `${Math.round(window / 1000)} s` : "no real limit"}`,
+      });
+      setState("live", { stage: "shift", release: first.record.version, note: first.kind === "fallback" ? "FALLBACK release live" : `mark_build_complete seq ${String(marked.seq ?? "?")}` });
+    } catch (err) {
+      const note = err instanceof OutOfTime ? err.message : `build failed: ${String((err as Error).message ?? err).slice(0, 300)}`;
+      logger.event("build_failed", { ...ids, error: String(err) });
+      setState("failed", { note });
+    } finally {
+      await world.close();
+    }
+  }
+
+  async function change(order: OrderRecord, factory: WorldAccess, setState: Parameters<BuildJob>[0]["setState"]) {
+    const ids = { order_id: order.order_id, run_id: order.run_id, product_id: order.product_id };
+    const productKey = runKey(order.run_id, order.product_id);
+    const world = createWorldClient({ access: factory, connect: o.connect, logger, context: ids, retryPausesMs: o.retryPausesMs, now });
+    try {
+      // A change that arrives during the first build waits for it.
+      const until = now() + (o.changeWaitMs ?? 30 * 60_000);
+      let ctx = memory.get<ProductContext>(CONTEXT, productKey);
+      while (!ctx && now() < until) {
+        await new Promise((r) => setTimeout(r, 2_000));
+        ctx = memory.get<ProductContext>(CONTEXT, productKey);
+      }
+      if (!ctx) throw new Error("no built product to change in this run");
+      setState("building", { stage: "change pipeline", release: ctx.liveVersion });
+      const out = await runChangeOrder(
+        {
+          repos: o.repos,
+          manager: o.manager,
+          ledger,
+          logger,
+          recordsPath: o.recordsPath,
+          gatesDir: o.gatesDir,
+          changeModels: o.models.change,
+          examinerModels: o.models.examiner,
+          productModels: o.models.product,
+          analyseModels: o.models.analyse,
+          builder: o.builder,
+          reportLive: (version, sha) => reportChangeLive({ world, memory, logger, order, version, commitSha: sha }),
+        },
+        {
+          home: ctx.home,
+          mold: ctx.mold,
+          checks: loadHoldouts(ctx.holdoutPath).checks,
+          changeOrderId: order.order_id,
+          changeText: order.request_text,
+          runId: order.run_id,
+          productKey,
+          liveVersion: ctx.liveVersion,
+          worldTools: ctx.worldTools,
+          holdoutDir: o.holdoutDir,
+          receivedAt: Date.parse(order.received_at) || now(),
+          samples: ctx.samples,
+          implementTimeoutMs: o.implementTimeoutMs,
+        },
+      );
+      if (out.ok) {
+        memory.put(CONTEXT, productKey, { ...ctx, mold: out.mold, liveVersion: out.version, holdoutPath: join(o.holdoutDir, order.product_id.replace(/[^A-Za-z0-9._-]/g, "_"), `checks-mold-v${out.mold.mold_version}.json`) } satisfies ProductContext);
+        setState("live", { stage: "shift", release: out.version, note: `${out.path} path; live ${out.timeline.reported_ms} ms after the order` });
+      } else {
+        setState("failed", { stage: "change pipeline", release: ctx.liveVersion, note: `${ctx.liveVersion} stays live: ${out.reason ?? "no build passed"}` });
+      }
+    } catch (err) {
+      logger.event("change_failed", { ...ids, error: String(err) });
+      setState("failed", { stage: "change pipeline", note: String((err as Error).message ?? err).slice(0, 300) });
+    } finally {
+      await world.close();
+    }
+  }
+
+  return async ({ order, factory, setState }) => (order.kind === "change" ? change(order, factory, setState) : newProduct(order, factory, setState));
+}

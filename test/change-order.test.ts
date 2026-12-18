@@ -246,13 +246,13 @@ describe("the change order", () => {
     expect(h.world.callsTo("report_change_live").length).toBeGreaterThanOrEqual(1);
   });
 
-  it("Check contract (synthetic world): the change still switches the settings, no world call", async () => {
+  it("Check contract (synthetic world): the change answers live 1.1.0 with no world call and no settings switch (piece 8)", async () => {
     const h = start();
     const synthetic = { mcp_url: "simhours://check-contract", factory_token: "x", app_token: "y" };
     await h.call("submit_order", h.order({ world: synthetic }));
     await h.call("submit_order", { ...h.change("2026-12-14T10:00:00-05:00"), world: synthetic });
     expect(await h.call("order_status", { order_id: "chg-1" })).toMatchObject({ state: "live", release: "1.1.0" });
-    expect(liveVersion(h.memory, runKey(RUN, "ord-1"))).toMatchObject({ version: "1.1.0", policy: 2 });
+    expect(liveVersion(h.memory, runKey(RUN, "ord-1"))).toMatchObject({ version: "1.0.0", policy: 1 });
     expect(h.world.calls).toEqual([]);
   });
 });
