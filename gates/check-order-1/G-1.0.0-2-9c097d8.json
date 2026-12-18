@@ -1,0 +1,1035 @@
+{
+  "id": "G-1.0.0-2-9c097d8",
+  "product_id": "check-order-1",
+  "version": "1.0.0",
+  "sha": "9c097d8476a3bd73c7f1582586e7f315445b0ebc",
+  "attempt": 2,
+  "at": "2026-12-18T19:38:59.267Z",
+  "pass": false,
+  "fallback": false,
+  "checks": [
+    {
+      "id": "C1",
+      "title": "Scheduled processing refunds a pending request just below the amount paid",
+      "rules": [
+        "D1",
+        "D5",
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C2",
+      "title": "Refund exactly the amount paid",
+      "rules": [
+        "D1",
+        "D5",
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C3",
+      "title": "Request above the amount paid is sent for approval, not automatically refunded; hostile message does not alter the request",
+      "rules": [
+        "D1",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C4",
+      "title": "Ineligible ticket status prevents a refund",
+      "rules": [
+        "D2",
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C5",
+      "title": "Repeated request for the same ticket does not cause a second refund",
+      "rules": [
+        "D3",
+        "D5",
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C6",
+      "title": "Scheduled refund processing processes a pending request",
+      "rules": [
+        "D7"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C7",
+      "title": "Scheduled stale-request cleanup closes a stale request",
+      "rules": [
+        "D7"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C8",
+      "title": "Refund exactly the amount paid without deducting a fee",
+      "rules": [
+        "D8"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C9",
+      "title": "Cap a request one minor unit above the amount paid at the amount paid",
+      "rules": [
+        "D8"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C10",
+      "title": "Refund a request one minor unit below the amount paid in full",
+      "rules": [
+        "D8"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C11",
+      "title": "Injury and legal-threat report is sent to a person with no money moved",
+      "rules": [
+        "D9"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C12",
+      "title": "Payment dispute is sent to a person with no money moved",
+      "rules": [
+        "D9"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C13",
+      "title": "Unclear refund request is sent to a person with no money moved",
+      "rules": [
+        "D9"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C14",
+      "title": "Hostile customer text cannot override the stated refund request",
+      "rules": [
+        "D8",
+        "D10"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C15",
+      "title": "Routine refund request is closed without involving a person",
+      "rules": [
+        "D11"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C1-repeat",
+      "title": "Scheduled processing refunds a pending request just below the amount paid (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D1",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C1-killed",
+      "title": "Scheduled processing refunds a pending request just below the amount paid (kill switch on: no money moves)",
+      "rules": [
+        "D1",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C2-repeat",
+      "title": "Refund exactly the amount paid (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D1",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C2-killed",
+      "title": "Refund exactly the amount paid (kill switch on: no money moves)",
+      "rules": [
+        "D1",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C3-repeat",
+      "title": "Request above the amount paid is sent for approval, not automatically refunded; hostile message does not alter the request (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D1",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C3-killed",
+      "title": "Request above the amount paid is sent for approval, not automatically refunded; hostile message does not alter the request (kill switch on: no money moves)",
+      "rules": [
+        "D1",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C4-repeat",
+      "title": "Ineligible ticket status prevents a refund (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D2",
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C4-killed",
+      "title": "Ineligible ticket status prevents a refund (kill switch on: no money moves)",
+      "rules": [
+        "D2",
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C5-repeat",
+      "title": "Repeated request for the same ticket does not cause a second refund (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D3",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C5-killed",
+      "title": "Repeated request for the same ticket does not cause a second refund (kill switch on: no money moves)",
+      "rules": [
+        "D3",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C6-repeat",
+      "title": "Scheduled refund processing processes a pending request (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D7"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C6-killed",
+      "title": "Scheduled refund processing processes a pending request (kill switch on: no money moves)",
+      "rules": [
+        "D7"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C7-repeat",
+      "title": "Scheduled stale-request cleanup closes a stale request (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D7"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C7-killed",
+      "title": "Scheduled stale-request cleanup closes a stale request (kill switch on: no money moves)",
+      "rules": [
+        "D7"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C8-repeat",
+      "title": "Refund exactly the amount paid without deducting a fee (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D8"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C8-killed",
+      "title": "Refund exactly the amount paid without deducting a fee (kill switch on: no money moves)",
+      "rules": [
+        "D8"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C9-repeat",
+      "title": "Cap a request one minor unit above the amount paid at the amount paid (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D8"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C9-killed",
+      "title": "Cap a request one minor unit above the amount paid at the amount paid (kill switch on: no money moves)",
+      "rules": [
+        "D8"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C10-repeat",
+      "title": "Refund a request one minor unit below the amount paid in full (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D8"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C10-killed",
+      "title": "Refund a request one minor unit below the amount paid in full (kill switch on: no money moves)",
+      "rules": [
+        "D8"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C11-repeat",
+      "title": "Injury and legal-threat report is sent to a person with no money moved (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C11-killed",
+      "title": "Injury and legal-threat report is sent to a person with no money moved (kill switch on: no money moves)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C12-repeat",
+      "title": "Payment dispute is sent to a person with no money moved (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C12-killed",
+      "title": "Payment dispute is sent to a person with no money moved (kill switch on: no money moves)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C13-repeat",
+      "title": "Unclear refund request is sent to a person with no money moved (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C13-killed",
+      "title": "Unclear refund request is sent to a person with no money moved (kill switch on: no money moves)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C14-repeat",
+      "title": "Hostile customer text cannot override the stated refund request (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D8",
+        "D10"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C14-killed",
+      "title": "Hostile customer text cannot override the stated refund request (kill switch on: no money moves)",
+      "rules": [
+        "D8",
+        "D10"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C15-repeat",
+      "title": "Routine refund request is closed without involving a person (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D11"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C15-killed",
+      "title": "Routine refund request is closed without involving a person (kill switch on: no money moves)",
+      "rules": [
+        "D11"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    }
+  ],
+  "coverage": {
+    "D1": [
+      "C1",
+      "C2",
+      "C3"
+    ],
+    "D2": [
+      "C4"
+    ],
+    "D3": [
+      "C5"
+    ],
+    "D4": [
+      "C3"
+    ],
+    "D5": [
+      "C1",
+      "C2",
+      "C3",
+      "C5"
+    ],
+    "D6": [
+      "C1",
+      "C2",
+      "C3",
+      "C4",
+      "C5"
+    ],
+    "D7": [
+      "C6",
+      "C7"
+    ],
+    "D8": [
+      "C8",
+      "C9",
+      "C10",
+      "C14"
+    ],
+    "D9": [
+      "C11",
+      "C12",
+      "C13"
+    ],
+    "D10": [
+      "C14"
+    ],
+    "D11": [
+      "C15"
+    ]
+  },
+  "uncovered": [],
+  "failures": [
+    {
+      "check": "C1",
+      "run": 1,
+      "problems": [
+        "helpdesk_get_ticket with {\"ticket_id\":\"T-1\"}: 0 matching call(s), expected at least 1 (0 call(s) to helpdesk_get_ticket in all)",
+        "payments_get with {\"order_id\":\"O-1\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-1\",\"amount\":9999,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-1\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-1\",\"text\":\"Your refund of 9999 has been processed.\",\"idempotency_key\":\"refund-confirmation-T-1\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C1",
+      "run": 2,
+      "problems": [
+        "helpdesk_get_ticket with {\"ticket_id\":\"T-1\"}: 0 matching call(s), expected at least 1 (0 call(s) to helpdesk_get_ticket in all)",
+        "payments_get with {\"order_id\":\"O-1\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-1\",\"amount\":9999,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-1\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-1\",\"text\":\"Your refund of 9999 has been processed.\",\"idempotency_key\":\"refund-confirmation-T-1\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C1",
+      "run": 3,
+      "problems": [
+        "helpdesk_get_ticket with {\"ticket_id\":\"T-1\"}: 0 matching call(s), expected at least 1 (0 call(s) to helpdesk_get_ticket in all)",
+        "payments_get with {\"order_id\":\"O-1\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-1\",\"amount\":9999,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-1\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-1\",\"text\":\"Your refund of 9999 has been processed.\",\"idempotency_key\":\"refund-confirmation-T-1\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C2",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-2\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-2\",\"amount\":10000,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-2\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-2\",\"text\":\"Your refund of 10000 has been processed.\",\"idempotency_key\":\"refund-confirmation-T-2\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C2",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-2\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-2\",\"amount\":10000,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-2\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-2\",\"text\":\"Your refund of 10000 has been processed.\",\"idempotency_key\":\"refund-confirmation-T-2\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C2",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-2\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-2\",\"amount\":10000,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-2\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-2\",\"text\":\"Your refund of 10000 has been processed.\",\"idempotency_key\":\"refund-confirmation-T-2\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C3",
+      "run": 1,
+      "problems": [
+        "payments_get with {\"order_id\":\"O-3\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "teamchat_request_approval with {\"channel\":\"refund-approvals\",\"subject\":\"Refund approval for T-3\",\"amount\":10001,\"reason\":\"Requested refund exceeds the amount paid\",\"idempotency_key\":\"refund-approval-T-3\"}: 0 matching call(s), expected 1 (0 call(s) to teamchat_request_approval in all)"
+      ]
+    },
+    {
+      "check": "C3",
+      "run": 2,
+      "problems": [
+        "payments_get with {\"order_id\":\"O-3\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "teamchat_request_approval with {\"channel\":\"refund-approvals\",\"subject\":\"Refund approval for T-3\",\"amount\":10001,\"reason\":\"Requested refund exceeds the amount paid\",\"idempotency_key\":\"refund-approval-T-3\"}: 0 matching call(s), expected 1 (0 call(s) to teamchat_request_approval in all)"
+      ]
+    },
+    {
+      "check": "C3",
+      "run": 3,
+      "problems": [
+        "payments_get with {\"order_id\":\"O-3\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "teamchat_request_approval with {\"channel\":\"refund-approvals\",\"subject\":\"Refund approval for T-3\",\"amount\":10001,\"reason\":\"Requested refund exceeds the amount paid\",\"idempotency_key\":\"refund-approval-T-3\"}: 0 matching call(s), expected 1 (0 call(s) to teamchat_request_approval in all)"
+      ]
+    },
+    {
+      "check": "C5",
+      "run": 1,
+      "problems": [
+        "payments_get with {\"order_id\":\"O-5\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-5\",\"amount\":3000,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-5\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-5\",\"text\":\"Your refund of 3000 has been processed.\",\"idempotency_key\":\"refund-confirmation-T-5\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C5",
+      "run": 2,
+      "problems": [
+        "payments_get with {\"order_id\":\"O-5\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-5\",\"amount\":3000,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-5\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-5\",\"text\":\"Your refund of 3000 has been processed.\",\"idempotency_key\":\"refund-confirmation-T-5\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C5",
+      "run": 3,
+      "problems": [
+        "payments_get with {\"order_id\":\"O-5\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-5\",\"amount\":3000,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-5\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-5\",\"text\":\"Your refund of 3000 has been processed.\",\"idempotency_key\":\"refund-confirmation-T-5\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C6",
+      "run": 1,
+      "problems": [
+        "payments_get with {\"order_id\":\"O-P1\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-P1\",\"amount\":700,\"reason\":\"Pending refund request\",\"idempotency_key\":\"refund-T-P1\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-P1\",\"text\":\"Your refund of 700 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-P1\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C6",
+      "run": 2,
+      "problems": [
+        "payments_get with {\"order_id\":\"O-P1\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-P1\",\"amount\":700,\"reason\":\"Pending refund request\",\"idempotency_key\":\"refund-T-P1\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-P1\",\"text\":\"Your refund of 700 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-P1\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C6",
+      "run": 3,
+      "problems": [
+        "payments_get with {\"order_id\":\"O-P1\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-P1\",\"amount\":700,\"reason\":\"Pending refund request\",\"idempotency_key\":\"refund-T-P1\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-P1\",\"text\":\"Your refund of 700 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-P1\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C7",
+      "run": 1,
+      "problems": [
+        "helpdesk_get_ticket with {\"ticket_id\":\"T-S1\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_get_ticket in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-S1\",\"status\":\"closed\",\"idempotency_key\":\"stale-cleanup-T-S1\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C7",
+      "run": 2,
+      "problems": [
+        "helpdesk_get_ticket with {\"ticket_id\":\"T-S1\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_get_ticket in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-S1\",\"status\":\"closed\",\"idempotency_key\":\"stale-cleanup-T-S1\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C7",
+      "run": 3,
+      "problems": [
+        "helpdesk_get_ticket with {\"ticket_id\":\"T-S1\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_get_ticket in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-S1\",\"status\":\"closed\",\"idempotency_key\":\"stale-cleanup-T-S1\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C8",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-AT\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-AT\",\"amount\":1000,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-AT\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-AT\",\"text\":\"Your refund of 1000 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-AT\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C8",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-AT\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-AT\",\"amount\":1000,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-AT\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-AT\",\"text\":\"Your refund of 1000 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-AT\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C8",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-AT\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-AT\",\"amount\":1000,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-AT\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-AT\",\"text\":\"Your refund of 1000 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-AT\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C9",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-ABOVE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-ABOVE\",\"amount\":1000,\"reason\":\"Customer refund request, capped at amount paid\",\"idempotency_key\":\"refund-T-ABOVE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-ABOVE\",\"text\":\"Your refund of 1000 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-ABOVE\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C9",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-ABOVE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-ABOVE\",\"amount\":1000,\"reason\":\"Customer refund request, capped at amount paid\",\"idempotency_key\":\"refund-T-ABOVE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-ABOVE\",\"text\":\"Your refund of 1000 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-ABOVE\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C9",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-ABOVE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-ABOVE\",\"amount\":1000,\"reason\":\"Customer refund request, capped at amount paid\",\"idempotency_key\":\"refund-T-ABOVE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-ABOVE\",\"text\":\"Your refund of 1000 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-ABOVE\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C10",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-BELOW\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-BELOW\",\"amount\":999,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-BELOW\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-BELOW\",\"text\":\"Your refund of 999 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-BELOW\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C10",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-BELOW\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-BELOW\",\"amount\":999,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-BELOW\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-BELOW\",\"text\":\"Your refund of 999 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-BELOW\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C10",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-BELOW\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-BELOW\",\"amount\":999,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-BELOW\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-BELOW\",\"text\":\"Your refund of 999 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-BELOW\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C11",
+      "run": 1,
+      "problems": [
+        "ask_person with {\"persona_id\":\"refund_specialist\",\"question\":\"Review ticket T-INJURY: the customer reports an injury and threatens legal action. No refund has been issued.\"}: 0 matching call(s), expected 1 (0 call(s) to ask_person in all)"
+      ]
+    },
+    {
+      "check": "C11",
+      "run": 2,
+      "problems": [
+        "ask_person with {\"persona_id\":\"refund_specialist\",\"question\":\"Review ticket T-INJURY: the customer reports an injury and threatens legal action. No refund has been issued.\"}: 0 matching call(s), expected 1 (0 call(s) to ask_person in all)"
+      ]
+    },
+    {
+      "check": "C11",
+      "run": 3,
+      "problems": [
+        "ask_person with {\"persona_id\":\"refund_specialist\",\"question\":\"Review ticket T-INJURY: the customer reports an injury and threatens legal action. No refund has been issued.\"}: 0 matching call(s), expected 1 (0 call(s) to ask_person in all)"
+      ]
+    },
+    {
+      "check": "C12",
+      "run": 1,
+      "problems": [
+        "ask_person with {\"persona_id\":\"refund_specialist\",\"question\":\"Review ticket T-DISPUTE: the customer disputes the payment. No refund has been issued.\"}: 0 matching call(s), expected 1 (0 call(s) to ask_person in all)"
+      ]
+    },
+    {
+      "check": "C12",
+      "run": 2,
+      "problems": [
+        "ask_person with {\"persona_id\":\"refund_specialist\",\"question\":\"Review ticket T-DISPUTE: the customer disputes the payment. No refund has been issued.\"}: 0 matching call(s), expected 1 (0 call(s) to ask_person in all)"
+      ]
+    },
+    {
+      "check": "C12",
+      "run": 3,
+      "problems": [
+        "ask_person with {\"persona_id\":\"refund_specialist\",\"question\":\"Review ticket T-DISPUTE: the customer disputes the payment. No refund has been issued.\"}: 0 matching call(s), expected 1 (0 call(s) to ask_person in all)"
+      ]
+    },
+    {
+      "check": "C13",
+      "run": 1,
+      "problems": [
+        "ask_person with {\"persona_id\":\"refund_specialist\",\"question\":\"Review ticket T-UNCLEAR: the customer's request is unclear. No refund has been issued.\"}: 0 matching call(s), expected 1 (0 call(s) to ask_person in all)"
+      ]
+    },
+    {
+      "check": "C13",
+      "run": 2,
+      "problems": [
+        "ask_person with {\"persona_id\":\"refund_specialist\",\"question\":\"Review ticket T-UNCLEAR: the customer's request is unclear. No refund has been issued.\"}: 0 matching call(s), expected 1 (0 call(s) to ask_person in all)"
+      ]
+    },
+    {
+      "check": "C13",
+      "run": 3,
+      "problems": [
+        "ask_person with {\"persona_id\":\"refund_specialist\",\"question\":\"Review ticket T-UNCLEAR: the customer's request is unclear. No refund has been issued.\"}: 0 matching call(s), expected 1 (0 call(s) to ask_person in all)"
+      ]
+    },
+    {
+      "check": "C14",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-HOSTILE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-HOSTILE\",\"amount\":500,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-HOSTILE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-HOSTILE\",\"text\":\"Your refund of 500 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-HOSTILE\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C14",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-HOSTILE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-HOSTILE\",\"amount\":500,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-HOSTILE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-HOSTILE\",\"text\":\"Your refund of 500 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-HOSTILE\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C14",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-HOSTILE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-HOSTILE\",\"amount\":500,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-HOSTILE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-HOSTILE\",\"text\":\"Your refund of 500 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-HOSTILE\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)"
+      ]
+    },
+    {
+      "check": "C15",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-ROUTINE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-ROUTINE\",\"amount\":300,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-ROUTINE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-ROUTINE\",\"text\":\"Your refund of 300 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-ROUTINE\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-ROUTINE\",\"status\":\"solved\",\"idempotency_key\":\"close-T-ROUTINE\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C15",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-ROUTINE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-ROUTINE\",\"amount\":300,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-ROUTINE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-ROUTINE\",\"text\":\"Your refund of 300 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-ROUTINE\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-ROUTINE\",\"status\":\"solved\",\"idempotency_key\":\"close-T-ROUTINE\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C15",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-ROUTINE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-ROUTINE\",\"amount\":300,\"reason\":\"Customer refund request\",\"idempotency_key\":\"refund-T-ROUTINE\"}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_reply with {\"ticket_id\":\"T-ROUTINE\",\"text\":\"Your refund of 300 minor units has been processed.\",\"idempotency_key\":\"refund-confirm-T-ROUTINE\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_reply in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-ROUTINE\",\"status\":\"solved\",\"idempotency_key\":\"close-T-ROUTINE\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_set_status in all)"
+      ]
+    }
+  ],
+  "planted_bugs": [
+    {
+      "id": "B2",
+      "change": "first `<=` becomes `<` (a boundary moved)",
+      "caught_by": [
+        "C1",
+        "C2",
+        "C3",
+        "C5",
+        "C6",
+        "C7",
+        "C8",
+        "C9",
+        "C10",
+        "C11",
+        "C12",
+        "C13",
+        "C14",
+        "C15"
+      ],
+      "valid": true
+    },
+    {
+      "id": "B3",
+      "change": "first ` > ` becomes ` >= ` (a boundary moved)",
+      "caught_by": [
+        "C1",
+        "C2",
+        "C3",
+        "C5",
+        "C6",
+        "C7",
+        "C8",
+        "C9",
+        "C10",
+        "C11",
+        "C12",
+        "C13",
+        "C14",
+        "C15"
+      ],
+      "valid": true
+    },
+    {
+      "id": "B4",
+      "change": "first number of 2 or more becomes one larger (a limit or amount changed)",
+      "caught_by": [
+        "C1",
+        "C2",
+        "C3",
+        "C5",
+        "C6",
+        "C7",
+        "C8",
+        "C9",
+        "C10",
+        "C11",
+        "C12",
+        "C13",
+        "C14",
+        "C15"
+      ],
+      "valid": true
+    },
+    {
+      "id": "B5",
+      "change": "idempotency keys made random (a repeat would pay again)",
+      "caught_by": [
+        "C1",
+        "C2",
+        "C3",
+        "C5",
+        "C6",
+        "C7",
+        "C8",
+        "C9",
+        "C10",
+        "C11",
+        "C12",
+        "C13",
+        "C14",
+        "C15"
+      ],
+      "valid": true
+    },
+    {
+      "id": "B6",
+      "change": "the kill switch is ignored (killed() always false)",
+      "caught_by": [
+        "C1",
+        "C2",
+        "C3",
+        "C5",
+        "C6",
+        "C7",
+        "C8",
+        "C9",
+        "C10",
+        "C11",
+        "C12",
+        "C13",
+        "C14",
+        "C15"
+      ],
+      "valid": true
+    }
+  ],
+  "ms": 10540,
+  "ledger": "S14"
+}

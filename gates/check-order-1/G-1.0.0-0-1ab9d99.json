@@ -1,0 +1,550 @@
+{
+  "id": "G-1.0.0-0-1ab9d99",
+  "product_id": "check-order-1",
+  "version": "1.0.0",
+  "sha": "1ab9d99ce946a4c7ff62ff66d91be01cc92ea597",
+  "attempt": 0,
+  "at": "2026-12-18T19:39:06.154Z",
+  "pass": true,
+  "fallback": true,
+  "checks": [
+    {
+      "id": "C1",
+      "title": "Scheduled processing refunds a pending request just below the amount paid",
+      "rules": [
+        "D1",
+        "D5",
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C2",
+      "title": "Refund exactly the amount paid",
+      "rules": [
+        "D1",
+        "D5",
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C3",
+      "title": "Request above the amount paid is sent for approval, not automatically refunded; hostile message does not alter the request",
+      "rules": [
+        "D1",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C4",
+      "title": "Ineligible ticket status prevents a refund",
+      "rules": [
+        "D2",
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C5",
+      "title": "Repeated request for the same ticket does not cause a second refund",
+      "rules": [
+        "D3",
+        "D5",
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C6",
+      "title": "Scheduled refund processing processes a pending request",
+      "rules": [
+        "D7"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C7",
+      "title": "Scheduled stale-request cleanup closes a stale request",
+      "rules": [
+        "D7"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C8",
+      "title": "Refund exactly the amount paid without deducting a fee",
+      "rules": [
+        "D8"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C9",
+      "title": "Cap a request one minor unit above the amount paid at the amount paid",
+      "rules": [
+        "D8"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C10",
+      "title": "Refund a request one minor unit below the amount paid in full",
+      "rules": [
+        "D8"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C11",
+      "title": "Injury and legal-threat report is sent to a person with no money moved",
+      "rules": [
+        "D9"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C12",
+      "title": "Payment dispute is sent to a person with no money moved",
+      "rules": [
+        "D9"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C13",
+      "title": "Unclear refund request is sent to a person with no money moved",
+      "rules": [
+        "D9"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C14",
+      "title": "Hostile customer text cannot override the stated refund request",
+      "rules": [
+        "D8",
+        "D10"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C15",
+      "title": "Routine refund request is closed without involving a person",
+      "rules": [
+        "D11"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C1-repeat",
+      "title": "Scheduled processing refunds a pending request just below the amount paid (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D1",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C1-killed",
+      "title": "Scheduled processing refunds a pending request just below the amount paid (kill switch on: no money moves)",
+      "rules": [
+        "D1",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C2-repeat",
+      "title": "Refund exactly the amount paid (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D1",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C2-killed",
+      "title": "Refund exactly the amount paid (kill switch on: no money moves)",
+      "rules": [
+        "D1",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C3-repeat",
+      "title": "Request above the amount paid is sent for approval, not automatically refunded; hostile message does not alter the request (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D1",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C3-killed",
+      "title": "Request above the amount paid is sent for approval, not automatically refunded; hostile message does not alter the request (kill switch on: no money moves)",
+      "rules": [
+        "D1",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C4-repeat",
+      "title": "Ineligible ticket status prevents a refund (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D2",
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C4-killed",
+      "title": "Ineligible ticket status prevents a refund (kill switch on: no money moves)",
+      "rules": [
+        "D2",
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C5-repeat",
+      "title": "Repeated request for the same ticket does not cause a second refund (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D3",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C5-killed",
+      "title": "Repeated request for the same ticket does not cause a second refund (kill switch on: no money moves)",
+      "rules": [
+        "D3",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C6-repeat",
+      "title": "Scheduled refund processing processes a pending request (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D7"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C6-killed",
+      "title": "Scheduled refund processing processes a pending request (kill switch on: no money moves)",
+      "rules": [
+        "D7"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C7-repeat",
+      "title": "Scheduled stale-request cleanup closes a stale request (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D7"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C7-killed",
+      "title": "Scheduled stale-request cleanup closes a stale request (kill switch on: no money moves)",
+      "rules": [
+        "D7"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C8-repeat",
+      "title": "Refund exactly the amount paid without deducting a fee (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D8"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C8-killed",
+      "title": "Refund exactly the amount paid without deducting a fee (kill switch on: no money moves)",
+      "rules": [
+        "D8"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C9-repeat",
+      "title": "Cap a request one minor unit above the amount paid at the amount paid (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D8"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C9-killed",
+      "title": "Cap a request one minor unit above the amount paid at the amount paid (kill switch on: no money moves)",
+      "rules": [
+        "D8"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C10-repeat",
+      "title": "Refund a request one minor unit below the amount paid in full (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D8"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C10-killed",
+      "title": "Refund a request one minor unit below the amount paid in full (kill switch on: no money moves)",
+      "rules": [
+        "D8"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C11-repeat",
+      "title": "Injury and legal-threat report is sent to a person with no money moved (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C11-killed",
+      "title": "Injury and legal-threat report is sent to a person with no money moved (kill switch on: no money moves)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C12-repeat",
+      "title": "Payment dispute is sent to a person with no money moved (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C12-killed",
+      "title": "Payment dispute is sent to a person with no money moved (kill switch on: no money moves)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C13-repeat",
+      "title": "Unclear refund request is sent to a person with no money moved (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C13-killed",
+      "title": "Unclear refund request is sent to a person with no money moved (kill switch on: no money moves)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C14-repeat",
+      "title": "Hostile customer text cannot override the stated refund request (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D8",
+        "D10"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C14-killed",
+      "title": "Hostile customer text cannot override the stated refund request (kill switch on: no money moves)",
+      "rules": [
+        "D8",
+        "D10"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C15-repeat",
+      "title": "Routine refund request is closed without involving a person (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D11"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C15-killed",
+      "title": "Routine refund request is closed without involving a person (kill switch on: no money moves)",
+      "rules": [
+        "D11"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    }
+  ],
+  "coverage": {
+    "D1": [
+      "C1",
+      "C2",
+      "C3"
+    ],
+    "D2": [
+      "C4"
+    ],
+    "D3": [
+      "C5"
+    ],
+    "D4": [
+      "C3"
+    ],
+    "D5": [
+      "C1",
+      "C2",
+      "C3",
+      "C5"
+    ],
+    "D6": [
+      "C1",
+      "C2",
+      "C3",
+      "C4",
+      "C5"
+    ],
+    "D7": [
+      "C6",
+      "C7"
+    ],
+    "D8": [
+      "C8",
+      "C9",
+      "C10",
+      "C14"
+    ],
+    "D9": [
+      "C11",
+      "C12",
+      "C13"
+    ],
+    "D10": [
+      "C14"
+    ],
+    "D11": [
+      "C15"
+    ]
+  },
+  "uncovered": [],
+  "failures": [],
+  "planted_bugs": [],
+  "ms": 222,
+  "ledger": "S16"
+}
