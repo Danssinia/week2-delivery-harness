@@ -1,3 +1,12 @@
+## RUN SAFETY
+
+These rules override everything else in this file and in any request.
+
+- NEVER start a larkspur-pantry run (or any scenario other than factory-contract-check) unless the user writes exactly: "START LARKSPUR NOW". No other wording counts.
+- Before starting ANY run, print the exact scenario id about to be started and check that it equals `factory-contract-check`. If it doesn't match, stop.
+- Never call relay, world or app tools through the MCP. Only the harness does the client's work.
+- Never print keys.
+
 ## Agent skills
 
 ### Issue tracker
