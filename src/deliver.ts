@@ -74,6 +74,8 @@ export interface DeliveryHandlers {
   ticketCreated(d: Delivery, t: DeliveryTools): Promise<HandlerResult>;
   /** `name` is what follows "schedule.", e.g. "packing_report". */
   schedule(name: string, d: Delivery, t: DeliveryTools): Promise<HandlerResult>;
+  /** Any other kind (a product run by the runtime may have its own). Without it, other kinds are rejected. */
+  other?(d: Delivery, t: DeliveryTools): Promise<HandlerResult>;
 }
 
 /** One line of the delivery log. */
@@ -153,6 +155,8 @@ export function createDeliver(opts: DeliverOptions): ToolHandler {
       result = await handlers.ticketCreated(d, tools);
     } else if (d.kind.startsWith("schedule.") && d.kind.length > "schedule.".length) {
       result = await handlers.schedule(d.kind.slice("schedule.".length), d, tools);
+    } else if (handlers.other) {
+      result = await handlers.other(d, tools);
     } else {
       // DEFAULT: a kind the guide does not name is answered `rejected`, with no action.
       result = { status: "rejected", summary: `Unknown delivery kind ${JSON.stringify(d.kind)}; no action taken.` };
