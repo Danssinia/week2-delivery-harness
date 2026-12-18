@@ -24,6 +24,7 @@
  *   delivery your harness served, with its request id, the version that served it, its status and
  *   its time"), plus the world calls it made.
  */
+import { withCallContext } from "./model-router.js";
 import { ToolError, type CallContext, type ToolHandler } from "./front-door.js";
 import { liveVersion } from "./live-version.js";
 import type { Logger } from "./log.js";
@@ -212,7 +213,10 @@ export function createDeliver(opts: DeliverOptions): ToolHandler {
         if (first) return reuse(args, ctx, requestId, original, first);
         logger.event("delivery_repeat_of_unknown", { request_id: requestId, repeat_of: original, note: "original not seen; served as new" });
       }
-      return serve(args, ctx, requestId);
+      // Every model call made while serving is written to the ledger under this delivery.
+      return withCallContext({ run_id: ctx.runId ?? null, product_id: String(args.product_id ?? "") || null, ref: requestId }, () =>
+        serve(args, ctx, requestId),
+      );
     });
     if (repeat) {
       logger.event("delivery_repeat", {

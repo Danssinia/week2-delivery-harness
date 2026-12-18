@@ -135,3 +135,45 @@ export function readerSettings(env: NodeJS.ProcessEnv = process.env): ReaderSett
     attemptTimeoutMs: ms(env.HARNESS_READER_ATTEMPT_MS, 30_000),
   };
 }
+
+/**
+ * Model router settings (plan piece 1): the ledger, the budget per run and the paid model.
+ *
+ * - HARNESS_LEDGER_DIR (optional, default `ledger`): where the ledger's JSONL files go. Committed.
+ * - HARNESS_RUN_BUDGET_USD (optional, default 1.00): the most a run may spend on paid model calls.
+ *   DEFAULT: $1.00 of the $3 OpenRouter credit, so three runs fit.
+ * - OPENROUTER_API_KEY (optional): our own key. Never written to a file or log.
+ * - HARNESS_OPENROUTER_MODEL (optional, no default): chosen from OpenRouter's live model list when
+ *   the key arrives (plan decision 3).
+ * - HARNESS_OPENROUTER_PRICE_IN_PER_M / HARNESS_OPENROUTER_PRICE_OUT_PER_M: the model's prices in
+ *   dollars per million tokens. Required: without a price the budget cannot be checked before a
+ *   call, so OpenRouter stays off.
+ * - HARNESS_OPENROUTER_MAX_TOKENS (optional, default 1024): the most tokens one answer may use.
+ */
+export interface RouterSettings {
+  ledgerDir: string;
+  runBudgetUsd: number;
+  openrouter?: { apiKey: string; model: string; price: { inPerM: number; outPerM: number }; maxTokens: number };
+  /** Why OpenRouter is off, when it is (for the start-up log). */
+  openrouterOff?: string;
+}
+
+export function routerSettings(env: NodeJS.ProcessEnv = process.env): RouterSettings {
+  const num = (v: string | undefined) => {
+    const n = Number(v);
+    return v !== undefined && v.trim() !== "" && Number.isFinite(n) && n >= 0 ? n : undefined;
+  };
+  const ledgerDir = env.HARNESS_LEDGER_DIR?.trim() || "ledger";
+  const runBudgetUsd = num(env.HARNESS_RUN_BUDGET_USD) ?? 1.0;
+  const apiKey = env.OPENROUTER_API_KEY?.trim();
+  const model = env.HARNESS_OPENROUTER_MODEL?.trim();
+  const inPerM = num(env.HARNESS_OPENROUTER_PRICE_IN_PER_M);
+  const outPerM = num(env.HARNESS_OPENROUTER_PRICE_OUT_PER_M);
+  const maxTokens = num(env.HARNESS_OPENROUTER_MAX_TOKENS) || 1024;
+  if (!apiKey) return { ledgerDir, runBudgetUsd, openrouterOff: "OPENROUTER_API_KEY is not set" };
+  if (!model) return { ledgerDir, runBudgetUsd, openrouterOff: "HARNESS_OPENROUTER_MODEL is not set" };
+  if (inPerM === undefined || outPerM === undefined) {
+    return { ledgerDir, runBudgetUsd, openrouterOff: "HARNESS_OPENROUTER_PRICE_IN_PER_M / _OUT_PER_M are not set (no unmetered spending)" };
+  }
+  return { ledgerDir, runBudgetUsd, openrouter: { apiKey, model, price: { inPerM, outPerM }, maxTokens } };
+}

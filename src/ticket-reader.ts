@@ -213,11 +213,20 @@ export interface ModelRequest {
 /** Halden Trail's error (R5): free label, shipping refunded. */
 const SHOP_ERROR_REASONS = new Set<string>(["wrong_item", "damaged_on_arrival", "defective"]);
 
+/** What a provider said a call used (src/model-router.ts writes it to the ledger). */
+export interface ModelUsage {
+  tokensIn?: number;
+  tokensOut?: number;
+  /** US dollars, only when the provider reports the call's cost itself (OpenRouter). */
+  costUsd?: number;
+}
+
 export interface ReaderModel {
   readonly name: string;
-  /** Which reader this is in the logs: "nvidia", "gemini", … */
+  /** Which reader this is in the logs: "nvidia", "gemini", "openrouter", … */
   readonly provider: string;
-  generate(req: ModelRequest, signal: AbortSignal): Promise<string>;
+  /** `report`, when given, is called with the provider's usage figures before the text is returned. */
+  generate(req: ModelRequest, signal: AbortSignal, report?: (usage: ModelUsage) => void): Promise<string>;
 }
 
 export const SYSTEM_PROMPT = `You read customer messages sent to Halden Trail, an outdoor gear shop, about returns.

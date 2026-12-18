@@ -10,7 +10,9 @@ import { createFrontDoor } from "./front-door.js";
 import { fileLogger } from "./log.js";
 import { openMemory } from "./memory.js";
 import { createOrderFlow } from "./order-flow.js";
-import { readerSettings } from "./config.js";
+import { readerSettings, routerSettings } from "./config.js";
+import { createLedger } from "./ledger.js";
+import { createModelGuard } from "./model-guard.js";
 import { readerModelsFrom } from "./reader-models.js";
 import { createRefundDesk } from "./refund-desk.js";
 import { createTicketReader } from "./ticket-reader.js";
@@ -38,8 +40,16 @@ async function main() {
   const buildJob = createBuildJob({ memory, logger, connect: connectWorld, discover });
   const orders = createOrderFlow({ memory, logger, buildJob, connect: connectWorld });
   const rs = readerSettings();
+  const router = routerSettings();
+  const ledger = createLedger(router.ledgerDir);
+  const guard = createModelGuard({ memory, budgetUsd: router.runBudgetUsd });
+  logger.event("model_router", {
+    ledger_dir: router.ledgerDir,
+    run_budget_usd: router.runBudgetUsd,
+    openrouter: router.openrouter ? router.openrouter.model : `off: ${router.openrouterOff}`,
+  });
   const reader = createTicketReader({
-    models: readerModelsFrom(rs),
+    models: readerModelsFrom(rs, { ledger, guard, router }),
     memory,
     logger,
     budgetMs: rs.budgetMs,

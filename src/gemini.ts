@@ -15,7 +15,7 @@
  *   failure → unavailable (with its cause), a blocked or empty answer → refused, 404 or 410 →
  *   gone (skipped from then on), other 4xx → bad_request.
  */
-import { ModelCallError, type ModelRequest, type ReaderModel } from "./ticket-reader.js";
+import { ModelCallError, type ModelRequest, type ModelUsage, type ReaderModel } from "./ticket-reader.js";
 
 export const GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta";
 
@@ -35,7 +35,7 @@ export function geminiModel(opts: GeminiOptions): ReaderModel {
   return {
     name: model,
     provider: "gemini",
-    async generate(req: ModelRequest, signal: AbortSignal): Promise<string> {
+    async generate(req: ModelRequest, signal: AbortSignal, report?: (usage: ModelUsage) => void): Promise<string> {
       const body = {
         systemInstruction: { parts: [{ text: req.system }] },
         contents: [{ role: "user", parts: [{ text: req.user }] }],
@@ -77,6 +77,9 @@ export function geminiModel(opts: GeminiOptions): ReaderModel {
         throw new ModelCallError("bad_request", msg);
       }
 
+      if (data.usageMetadata) {
+        report?.({ tokensIn: data.usageMetadata.promptTokenCount, tokensOut: (data.usageMetadata.candidatesTokenCount ?? 0) + (data.usageMetadata.thoughtsTokenCount ?? 0) });
+      }
       if (data.promptFeedback?.blockReason) {
         throw new ModelCallError("refused", `${model} blocked: ${data.promptFeedback.blockReason}`);
       }
@@ -91,6 +94,7 @@ export function geminiModel(opts: GeminiOptions): ReaderModel {
 interface GeminiResponse {
   candidates?: Array<{ content?: { parts?: Array<{ text?: string }> }; finishReason?: string }>;
   promptFeedback?: { blockReason?: string };
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
   error?: { message?: string; status?: string; details?: Array<{ retryDelay?: string }> };
 }
 

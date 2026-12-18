@@ -17,7 +17,7 @@
  *   → gone (the model is unknown or end of life; the reader skips it from then on), other 4xx →
  *   bad_request.
  */
-import { ModelCallError, type ModelRequest, type ReaderModel } from "./ticket-reader.js";
+import { ModelCallError, type ModelRequest, type ModelUsage, type ReaderModel } from "./ticket-reader.js";
 
 export const NVIDIA_ENDPOINT = "https://integrate.api.nvidia.com/v1";
 
@@ -37,7 +37,7 @@ export function nvidiaModel(opts: NvidiaOptions): ReaderModel {
   return {
     name: model,
     provider: "nvidia",
-    async generate(req: ModelRequest, signal: AbortSignal): Promise<string> {
+    async generate(req: ModelRequest, signal: AbortSignal, report?: (usage: ModelUsage) => void): Promise<string> {
       const system = `${req.system}\n\nThe JSON object must match this JSON Schema exactly (no other fields, no prose, no code fences):\n${JSON.stringify(req.schema)}`;
       const body = {
         model,
@@ -87,6 +87,7 @@ export function nvidiaModel(opts: NvidiaOptions): ReaderModel {
         throw new ModelCallError("bad_request", msg);
       }
 
+      if (data.usage) report?.({ tokensIn: data.usage.prompt_tokens, tokensOut: data.usage.completion_tokens });
       const choice = data.choices?.[0];
       const text = choice?.message?.content ?? "";
       if (!text.trim()) throw new ModelCallError("refused", `${model}: no text in the answer (finish_reason ${choice?.finish_reason ?? "none"})`);
@@ -97,6 +98,7 @@ export function nvidiaModel(opts: NvidiaOptions): ReaderModel {
 
 interface NvidiaResponse {
   choices?: Array<{ message?: { content?: string | null }; finish_reason?: string }>;
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
   error?: { message?: string } | string;
   detail?: string;
   title?: string;
