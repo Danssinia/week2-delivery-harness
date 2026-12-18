@@ -350,7 +350,13 @@ describe("settings and describe", () => {
     expect(readerSettings({ HARNESS_READER_FALLBACK_MODEL: "none" }).geminiModels).toEqual([DEFAULT_READER_MODEL]);
     expect(readerSettings({ HARNESS_NVIDIA_MODEL: "nvidia/other" }).nvidiaModel).toBe("nvidia/other");
     expect(readerSettings({})).toMatchObject({ thinkingLevel: "low", budgetMs: 90_000, attemptTimeoutMs: 30_000, nvidiaThinkingOff: true });
-    expect(describeTool().models).toEqual([DEFAULT_NVIDIA_MODEL, "nvidia/nemotron-3.5-bolt-e4b", DEFAULT_READER_MODEL, "gemini-3.7-flash"]);
+    expect(describeTool({}).models).toEqual([DEFAULT_NVIDIA_MODEL, "nvidia/nemotron-3.5-bolt-e4b", DEFAULT_READER_MODEL, "gemini-3.7-flash"]);
+    // With the OpenRouter key: the reader tries it after NVIDIA; the examiner tries it first. No key in the output.
+    const d = describeTool({ OPENROUTER_API_KEY: "sk-or-secret-test" });
+    expect(d.models).toEqual([DEFAULT_NVIDIA_MODEL, "nvidia/nemotron-3.5-bolt-e4b", "openai/gpt-6-luna", DEFAULT_READER_MODEL, "gemini-3.7-flash"]);
+    expect(d.examiner).toEqual(["openai/gpt-6-luna", DEFAULT_NVIDIA_MODEL, "nvidia/nemotron-3.5-bolt-e4b"]);
+    expect(d.builder).toEqual({ harness: "claude-code", model: "sonnet" });
+    expect(JSON.stringify(d)).not.toContain("sk-or-secret-test");
   });
 
   it("real models in order NVIDIA → Gemini, leaving out a backend without a key", () => {

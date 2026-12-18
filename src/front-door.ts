@@ -5,7 +5,8 @@
  * (src/order-flow.ts), `deliver` from src/deliver.ts. An unknown tool gets an `error` reply.
  */
 import pkg from "../package.json" with { type: "json" };
-import { readerSettings } from "./config.js";
+import { BUILDER_MODEL } from "./builder.js";
+import { readerSettings, routerSettings } from "./config.js";
 
 export type ToolResult = { output: Record<string, unknown> } | { error: { code: string; message?: string } };
 
@@ -19,14 +20,24 @@ export interface DescribeOutput {
 
 /**
  * Guide: describe → contract_version ("1"), name, version (repo_url, harnesses, models).
- * `models` lists the ticket reader's free models in the order tried: NVIDIA, then Gemini (config.ts).
+ * It is the health check (5 s), so it reads settings only, no network:
+ * - `models`: the ticket reader's chain in order: NVIDIA, OpenRouter (when its key is set), Gemini;
+ * - `examiner`: the hidden-check writer's chain: OpenRouter first, then NVIDIA (src/reader-models.ts);
+ * - `harnesses` / `builder`: Claude Code, Sonnet only (src/builder.ts).
+ * No key is ever part of it.
  */
-export function describe(models: string[] = readerSettings().models): DescribeOutput {
+export function describe(env: NodeJS.ProcessEnv = process.env): DescribeOutput {
+  const rs = readerSettings(env);
+  const or = routerSettings(env).openrouter;
+  const nvidia = rs.nvidiaModels;
   return {
     contract_version: "1",
     name: pkg.name,
     version: pkg.version,
-    models,
+    models: [...nvidia, ...(or ? [or.model] : []), ...rs.geminiModels],
+    examiner: [...(or ? [or.model] : []), ...nvidia],
+    harnesses: ["claude-code"],
+    builder: { harness: "claude-code", model: BUILDER_MODEL },
   };
 }
 

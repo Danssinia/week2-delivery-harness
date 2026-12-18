@@ -20,7 +20,7 @@
  * reader-models.ts), so nothing can spend money unmetered.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { CostKind, Ledger } from "./ledger.js";
+import { weekStartUtc, type CostKind, type Ledger } from "./ledger.js";
 import type { ModelGuard } from "./model-guard.js";
 import { ModelCallError, type ModelRequest, type ModelUsage, type ReaderModel } from "./ticket-reader.js";
 
@@ -58,6 +58,12 @@ export interface RouteOptions {
   price?: Price;
   /** The most tokens one answer may use: the output part of the cost estimate. DEFAULT 1024. */
   maxOutTokens?: number;
+  /**
+   * A paid provider's weekly cap in dollars (all runs, from the ledger, since Monday 00:00 UTC).
+   * A call that would pass it is refused before it is sent, so the chain falls back to the next
+   * model; the ledger line says why (outcome `weekly_cap`).
+   */
+  weeklyCapUsd?: number;
   now?: () => number;
 }
 
@@ -86,8 +92,8 @@ export function routed(model: ReaderModel, opts: RouteOptions): ReaderModel {
         provider: model.provider,
         model: model.name,
       };
-      const write = (outcome: string, ms: number, tokensIn: number, tokensOut: number, source: "provider" | "estimate", cost: number, kind: CostKind) =>
-        ledger.modelCall({ ...base, tokens_in: tokensIn, tokens_out: tokensOut, usage_source: source, cost_usd: cost, cost_kind: kind, ms, outcome });
+      const write = (outcome: string, ms: number, tokensIn: number, tokensOut: number, source: "provider" | "estimate", cost: number, kind: CostKind, note?: string) =>
+        ledger.modelCall({ ...base, tokens_in: tokensIn, tokens_out: tokensOut, usage_source: source, cost_usd: cost, cost_kind: kind, ms, outcome, ...(note ? { note } : {}) });
 
       // 1. Kill switch: free and paid alike.
       if (guard.killed(runId)) {
@@ -95,8 +101,17 @@ export function routed(model: ReaderModel, opts: RouteOptions): ReaderModel {
         throw new ModelCallError("refused", "kill switch is on: no model calls");
       }
 
-      // 2. Budget, for paid models only.
+      // 2. Budget, for paid models only: first the provider's weekly cap (all runs), then the run's.
       const estimate = price ? costOf(price, estimateTokens(promptChars), maxOutTokens) : 0;
+      if (price && opts.weeklyCapUsd !== undefined) {
+        const since = weekStartUtc(now());
+        const spent = ledger.spentSince(model.provider, since);
+        if (spent + estimate > opts.weeklyCapUsd) {
+          const why = `fallback: ${model.provider} weekly cap $${opts.weeklyCapUsd.toFixed(2)} reached ($${spent.toFixed(4)} spent since ${new Date(since).toISOString()} + this call ~$${estimate.toFixed(4)}); the next model in the chain is used`;
+          write("weekly_cap", 0, 0, 0, "estimate", 0, "estimate", why);
+          throw new ModelCallError("refused", why);
+        }
+      }
       let settle: (usd: number) => void = () => {};
       if (price) {
         const r = guard.reserve(runId, estimate);

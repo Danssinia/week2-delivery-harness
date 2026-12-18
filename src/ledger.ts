@@ -16,7 +16,7 @@
  *   `estimate` (our price table × tokens, or Claude Code's own estimate under a subscription) or
  *   `free` (a free tier: always 0).
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { maskSecrets } from "./log.js";
 
@@ -63,8 +63,10 @@ export interface ModelCallEntry {
   cost_usd: number;
   cost_kind: CostKind;
   ms: number;
-  /** ok | killed | over_budget | timeout | rate_limited | unavailable | refused | bad_request | gone | error */
+  /** ok | killed | over_budget | weekly_cap | timeout | rate_limited | unavailable | refused | bad_request | gone | error */
   outcome: string;
+  /** Why, when the call was refused or fell back (e.g. the weekly OpenRouter cap). */
+  note?: string;
 }
 
 export interface Ledger {
@@ -79,6 +81,8 @@ export interface Ledger {
   modelCall(entry: ModelCallEntry): string;
   /** Reads a product's lines back (for RESULTS, checks and tests). */
   read(productId: string | null, file: "stages" | "model-calls"): Array<Record<string, unknown>>;
+  /** Dollars spent with one provider since `sinceMs`, over every product's model-calls file (all runs). */
+  spentSince(provider: string, sinceMs: number): number;
   readonly dir: string;
 }
 
@@ -123,6 +127,24 @@ export function createLedger(dir: string, now: () => Date = () => new Date()): L
     stage: (e, id) => append(e.product_id, "stages", "S", { ...e, cost_usd: roundUsd(e.cost_usd) }, id),
     reserveStage: (productId) => `S${take(fileOf(productId, "stages"))}`,
     modelCall: (e) => append(e.product_id, "model-calls", "M", { ...e, cost_usd: roundUsd(e.cost_usd) }),
+    spentSince(provider, sinceMs) {
+      if (!existsSync(dir)) return 0;
+      let total = 0;
+      for (const folder of readdirSync(dir)) {
+        const path = join(dir, folder, "model-calls.jsonl");
+        if (!existsSync(path)) continue;
+        for (const l of readFileSync(path, "utf8").split("\n")) {
+          if (!l.trim()) continue;
+          try {
+            const c = JSON.parse(l) as { provider?: string; at?: string; cost_usd?: number };
+            if (c.provider === provider && Date.parse(c.at ?? "") >= sinceMs) total += Number(c.cost_usd) || 0;
+          } catch {
+            /* a broken line is skipped */
+          }
+        }
+      }
+      return roundUsd(total);
+    },
     read(productId, file) {
       const path = fileOf(productId, file);
       if (!existsSync(path)) return [];
@@ -137,4 +159,11 @@ export function createLedger(dir: string, now: () => Date = () => new Date()): L
 /** Dollars kept to 6 decimals (a millionth of a dollar), so sums add up exactly enough. */
 export function roundUsd(x: number): number {
   return Number.isFinite(x) ? Math.round(x * 1e6) / 1e6 : 0;
+}
+
+/** Monday 00:00 UTC of the week holding `ms` (OpenRouter's weekly limit resets on Monday). */
+export function weekStartUtc(ms: number): number {
+  const d = new Date(ms);
+  const day = (d.getUTCDay() + 6) % 7; // Monday = 0
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - day);
 }

@@ -137,23 +137,32 @@ export function readerSettings(env: NodeJS.ProcessEnv = process.env): ReaderSett
 }
 
 /**
- * Model router settings (plan piece 1): the ledger, the budget per run and the paid model.
+ * Model router settings (plan piece 1; OpenRouter turned on 2026-12-18).
  *
  * - HARNESS_LEDGER_DIR (optional, default `ledger`): where the ledger's JSONL files go. Committed.
  * - HARNESS_RUN_BUDGET_USD (optional, default 1.00): the most a run may spend on paid model calls.
- *   DEFAULT: $1.00 of the $3 OpenRouter credit, so three runs fit.
- * - OPENROUTER_API_KEY (optional): our own key. Never written to a file or log.
- * - HARNESS_OPENROUTER_MODEL (optional, no default): chosen from OpenRouter's live model list when
- *   the key arrives (plan decision 3).
- * - HARNESS_OPENROUTER_PRICE_IN_PER_M / HARNESS_OPENROUTER_PRICE_OUT_PER_M: the model's prices in
- *   dollars per million tokens. Required: without a price the budget cannot be checked before a
- *   call, so OpenRouter stays off.
- * - HARNESS_OPENROUTER_MAX_TOKENS (optional, default 1024): the most tokens one answer may use.
+ * - OPENROUTER_API_KEY (from .env): our own key. Never written to any other file, a log or output.
+ *   Without it OpenRouter stays off and the chains fall back to NVIDIA and Gemini.
+ * - HARNESS_OPENROUTER_MODEL (optional): DEFAULT_OPENROUTER_MODEL, picked from OpenRouter's live
+ *   model list on 2026-12-18: not Anthropic (the builder is Claude Sonnet), cheap, strict JSON.
+ * - HARNESS_OPENROUTER_PRICE_IN_PER_M / _OUT_PER_M (optional): dollars per million tokens. DEFAULT
+ *   the list prices of the default model on 2026-12-18; they price the budget check before a call
+ *   (the bill itself comes from OpenRouter's usage.cost).
+ * - HARNESS_OPENROUTER_MAX_TOKENS (optional, default 1024): a reading's longest answer (the
+ *   examiner asks for more).
+ * - HARNESS_OPENROUTER_WEEKLY_CAP_USD (optional, default 2.50): OpenRouter stops at this much spent
+ *   since Monday 00:00 UTC, summed from the ledger over all runs (the key's own limit is $3 a week);
+ *   calls then fall back to the next model (NVIDIA), and the ledger says why.
  */
+export const DEFAULT_OPENROUTER_MODEL = "openai/gpt-6-luna";
+/** OpenRouter's list prices for DEFAULT_OPENROUTER_MODEL, 2026-12-18 (GET /api/v1/models). */
+export const DEFAULT_OPENROUTER_PRICE = { inPerM: 0.1, outPerM: 0.5 };
+export const DEFAULT_OPENROUTER_WEEKLY_CAP_USD = 2.5;
+
 export interface RouterSettings {
   ledgerDir: string;
   runBudgetUsd: number;
-  openrouter?: { apiKey: string; model: string; price: { inPerM: number; outPerM: number }; maxTokens: number };
+  openrouter?: { apiKey: string; model: string; price: { inPerM: number; outPerM: number }; maxTokens: number; weeklyCapUsd: number };
   /** Why OpenRouter is off, when it is (for the start-up log). */
   openrouterOff?: string;
 }
@@ -166,14 +175,15 @@ export function routerSettings(env: NodeJS.ProcessEnv = process.env): RouterSett
   const ledgerDir = env.HARNESS_LEDGER_DIR?.trim() || "ledger";
   const runBudgetUsd = num(env.HARNESS_RUN_BUDGET_USD) ?? 1.0;
   const apiKey = env.OPENROUTER_API_KEY?.trim();
-  const model = env.HARNESS_OPENROUTER_MODEL?.trim();
-  const inPerM = num(env.HARNESS_OPENROUTER_PRICE_IN_PER_M);
-  const outPerM = num(env.HARNESS_OPENROUTER_PRICE_OUT_PER_M);
-  const maxTokens = num(env.HARNESS_OPENROUTER_MAX_TOKENS) || 1024;
   if (!apiKey) return { ledgerDir, runBudgetUsd, openrouterOff: "OPENROUTER_API_KEY is not set" };
-  if (!model) return { ledgerDir, runBudgetUsd, openrouterOff: "HARNESS_OPENROUTER_MODEL is not set" };
+  const model = env.HARNESS_OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL;
+  const custom = model !== DEFAULT_OPENROUTER_MODEL;
+  const inPerM = num(env.HARNESS_OPENROUTER_PRICE_IN_PER_M) ?? (custom ? undefined : DEFAULT_OPENROUTER_PRICE.inPerM);
+  const outPerM = num(env.HARNESS_OPENROUTER_PRICE_OUT_PER_M) ?? (custom ? undefined : DEFAULT_OPENROUTER_PRICE.outPerM);
   if (inPerM === undefined || outPerM === undefined) {
-    return { ledgerDir, runBudgetUsd, openrouterOff: "HARNESS_OPENROUTER_PRICE_IN_PER_M / _OUT_PER_M are not set (no unmetered spending)" };
+    return { ledgerDir, runBudgetUsd, openrouterOff: `HARNESS_OPENROUTER_PRICE_IN_PER_M / _OUT_PER_M are needed for ${model} (no unmetered spending)` };
   }
-  return { ledgerDir, runBudgetUsd, openrouter: { apiKey, model, price: { inPerM, outPerM }, maxTokens } };
+  const maxTokens = num(env.HARNESS_OPENROUTER_MAX_TOKENS) || 1024;
+  const weeklyCapUsd = num(env.HARNESS_OPENROUTER_WEEKLY_CAP_USD) ?? DEFAULT_OPENROUTER_WEEKLY_CAP_USD;
+  return { ledgerDir, runBudgetUsd, openrouter: { apiKey, model, price: { inPerM, outPerM }, maxTokens, weeklyCapUsd } };
 }

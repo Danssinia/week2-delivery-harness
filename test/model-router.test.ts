@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { routerSettings } from "../src/config.js";
-import { createLedger } from "../src/ledger.js";
+import { createLedger, weekStartUtc } from "../src/ledger.js";
 import { openMemory } from "../src/memory.js";
 import { createModelGuard } from "../src/model-guard.js";
+import { firstJson } from "../src/model-json.js";
 import { costOf, routed, withCallContext } from "../src/model-router.js";
 import { nvidiaModel } from "../src/nvidia.js";
 import { openRouterModel } from "../src/openrouter.js";
@@ -223,12 +224,12 @@ describe("routed calls", () => {
 });
 
 describe("settings and reader models", () => {
-  it("OpenRouter stays off without a key, a model or prices", () => {
+  it("OpenRouter: on with the key alone (default model, prices, weekly cap); off without the key; a custom model needs prices", () => {
     expect(routerSettings({}).openrouterOff).toMatch(/OPENROUTER_API_KEY/);
-    expect(routerSettings({ OPENROUTER_API_KEY: "k" }).openrouterOff).toMatch(/MODEL/);
-    expect(routerSettings({ OPENROUTER_API_KEY: "k", HARNESS_OPENROUTER_MODEL: "m" }).openrouterOff).toMatch(/PRICE/);
-    const on = routerSettings({ OPENROUTER_API_KEY: "k", HARNESS_OPENROUTER_MODEL: "m", HARNESS_OPENROUTER_PRICE_IN_PER_M: "0.5", HARNESS_OPENROUTER_PRICE_OUT_PER_M: "2", HARNESS_RUN_BUDGET_USD: "0.75" });
-    expect(on.openrouter).toMatchObject({ model: "m", price: { inPerM: 0.5, outPerM: 2 } });
+    expect(routerSettings({ OPENROUTER_API_KEY: "k" }).openrouter).toMatchObject({ model: "openai/gpt-6-luna", price: { inPerM: 0.1, outPerM: 0.5 }, weeklyCapUsd: 2.5, maxTokens: 1024 });
+    expect(routerSettings({ OPENROUTER_API_KEY: "k", HARNESS_OPENROUTER_MODEL: "vendor/other" }).openrouterOff).toMatch(/PRICE/);
+    const on = routerSettings({ OPENROUTER_API_KEY: "k", HARNESS_OPENROUTER_MODEL: "m", HARNESS_OPENROUTER_PRICE_IN_PER_M: "0.5", HARNESS_OPENROUTER_PRICE_OUT_PER_M: "2", HARNESS_RUN_BUDGET_USD: "0.75", HARNESS_OPENROUTER_WEEKLY_CAP_USD: "1.5" });
+    expect(on.openrouter).toMatchObject({ model: "m", price: { inPerM: 0.5, outPerM: 2 }, weeklyCapUsd: 1.5 });
     expect(on.runBudgetUsd).toBe(0.75);
     expect(routerSettings({}).runBudgetUsd).toBe(1);
   });
@@ -236,10 +237,56 @@ describe("settings and reader models", () => {
   it("reader order: NVIDIA, then OpenRouter, then Gemini; all routed", () => {
     const { ledger, guard } = setup();
     const rs = readerSettings({ NVIDIA_API_KEY: "n", GEMINI_API_KEY: "g" });
-    const router = routerSettings({ OPENROUTER_API_KEY: "k", HARNESS_OPENROUTER_MODEL: "vendor/x", HARNESS_OPENROUTER_PRICE_IN_PER_M: "1", HARNESS_OPENROUTER_PRICE_OUT_PER_M: "1" });
+    const router = routerSettings({ OPENROUTER_API_KEY: "k" });
     const models: ReaderModel[] = readerModelsFrom(rs, { ledger, guard, router });
     expect(models.map((m) => m.provider)).toEqual(["nvidia", "nvidia", "openrouter", "gemini", "gemini"]);
     // Without routing, OpenRouter is never added (no unmetered spending).
     expect(readerModelsFrom(rs).map((m) => m.provider)).not.toContain("openrouter");
+  });
+});
+
+describe("the weekly OpenRouter cap (all runs, from the ledger)", () => {
+  const FRIDAY = Date.UTC(2026, 11, 18, 12); // Fri 2026-12-18 12:00 UTC; the week began Mon 2026-12-14
+  const at = (iso: string) => () => new Date(iso);
+
+  it("weeks start on Monday 00:00 UTC", () => {
+    expect(new Date(weekStartUtc(FRIDAY)).toISOString()).toBe("2026-12-14T00:00:00.000Z");
+    expect(new Date(weekStartUtc(Date.UTC(2026, 11, 14, 0, 0, 1))).toISOString()).toBe("2026-12-14T00:00:00.000Z");
+    expect(new Date(weekStartUtc(Date.UTC(2026, 11, 20, 23))).toISOString()).toBe("2026-12-14T00:00:00.000Z"); // Sunday
+  });
+
+  it("at $2.50 spent this week OpenRouter is refused before sending; the chain falls back to NVIDIA; the ledger says why", async () => {
+    const dir = tmp();
+    const line = (iso: string, product: string, cost: number) =>
+      createLedger(dir, at(iso)).modelCall({ run_id: "old", product_id: product, purpose: "examine", ref: null, provider: "openrouter", model: "openai/gpt-6-luna", tokens_in: 1, tokens_out: 1, usage_source: "provider", cost_usd: cost, cost_kind: "billed", ms: 1, outcome: "ok" });
+    line("2026-12-13T23:59:00Z", "p-last-week", 5); // last week: does not count
+    line("2026-12-15T09:00:00Z", "p-a", 1.5); // this week, another product and run: counts
+    line("2026-12-16T09:00:00Z", "p-b", 0.999); // $2.499 spent; this call's estimate (~$0.0041) would pass $2.50
+    const ledger = createLedger(dir, () => new Date(FRIDAY));
+    expect(ledger.spentSince("openrouter", weekStartUtc(FRIDAY))).toBeCloseTo(2.499);
+    const guard = createModelGuard({ memory: openMemory(":memory:"), budgetUsd: 1 });
+    const { f, calls } = fakeOpenRouter([okReply(0.001)]);
+    const or = routed(openRouterModel({ apiKey: KEY, model: "openai/gpt-6-luna", fetch: f }), { purpose: "examine", ledger, guard, price: { inPerM: 0.1, outPerM: 0.5 }, maxOutTokens: 8192, weeklyCapUsd: 2.5, now: () => FRIDAY });
+    const nv: ReaderModel = routed({ name: "nvidia/nemotron", provider: "nvidia", generate: async () => '{"ok":true}' }, { purpose: "examine", ledger, guard, now: () => FRIDAY });
+    const r = await withCallContext({ run_id: "r-now", product_id: "p-now", ref: "S1" }, () => firstJson([or, nv], REQ));
+    expect(r).toEqual({ ok: true, value: { ok: true }, model: "nvidia/nemotron" });
+    expect(calls).toHaveLength(0); // nothing was sent to OpenRouter
+    const [capped, served] = ledger.read("p-now", "model-calls");
+    expect(capped).toMatchObject({ provider: "openrouter", outcome: "weekly_cap", cost_usd: 0 });
+    expect(String(capped!.note)).toMatch(/^fallback: openrouter weekly cap \$2\.50 reached \(\$2\.4990 spent since 2026-12-14T00:00:00\.000Z/);
+    expect(served).toMatchObject({ provider: "nvidia", outcome: "ok" });
+    expect(JSON.stringify(ledger.read("p-now", "model-calls"))).not.toContain(KEY);
+  });
+
+  it("under the cap the call goes to OpenRouter and its cost counts toward the week", async () => {
+    const dir = tmp();
+    createLedger(dir, at("2026-12-15T09:00:00Z")).modelCall({ run_id: "old", product_id: "p-a", purpose: "examine", ref: null, provider: "openrouter", model: "m", tokens_in: 1, tokens_out: 1, usage_source: "provider", cost_usd: 1, cost_kind: "billed", ms: 1, outcome: "ok" });
+    const ledger = createLedger(dir, () => new Date(FRIDAY));
+    const guard = createModelGuard({ memory: openMemory(":memory:"), budgetUsd: 1 });
+    const { f, calls } = fakeOpenRouter([okReply(0.002)]);
+    const or = routed(openRouterModel({ apiKey: KEY, model: "m", fetch: f }), { purpose: "examine", ledger, guard, price: { inPerM: 0.1, outPerM: 0.5 }, weeklyCapUsd: 2.5, now: () => FRIDAY });
+    await withCallContext({ run_id: "r", product_id: "p-now", ref: null }, () => or.generate(REQ, signal()));
+    expect(calls).toHaveLength(1);
+    expect(ledger.spentSince("openrouter", weekStartUtc(FRIDAY))).toBeCloseTo(1.002);
   });
 });

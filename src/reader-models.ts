@@ -40,7 +40,7 @@ export function readerModelsFrom(settings: ReaderSettings, routing?: Routing, op
   if (routing && or) {
     const maxTokens = Math.max(or.maxTokens, opts.maxTokens ?? 0);
     const m = openRouterModel({ apiKey: or.apiKey, model: or.model, maxTokens, fetch: routing.fetch });
-    models.push(routed(m, { purpose, ledger: routing.ledger, guard: routing.guard, price: or.price, maxOutTokens: maxTokens }));
+    models.push(routed(m, { purpose, ledger: routing.ledger, guard: routing.guard, price: or.price, maxOutTokens: maxTokens, weeklyCapUsd: or.weeklyCapUsd }));
   }
   const geminiKey = settings.apiKey;
   if (geminiKey) {

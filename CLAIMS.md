@@ -24,7 +24,7 @@ A draft, written before the Friday run. Every claim cites the file that backs it
 - **Final 2** runs over our relay endpoint, as the lead tutor said ("similar to how the interim was"): there is no container image, no `$PORT` and no `SIMHOURS_*` variables.
 - **No Halden Trail product repository**, by decision. Only Friday's client is built by the harness.
 - **Claude Code cost** is Claude Code's own estimate at list price (`costBasis: "list"`) under a subscription login, not a bill. The login lives in `~/.claude`, outside our repositories.
-- **The examiner** is NVIDIA Nemotron until the OpenRouter key arrives; the examiner model and its reason will be recorded in RESULTS.md.
+- **The examiner** is OpenRouter `openai/gpt-6-luna` (not the builder's family), with NVIDIA Nemotron as backup; the choice and its reason are in `docs/friday/routing-decisions.md`. If OpenRouter is down or its weekly cap ($2.50, all runs) is reached, NVIDIA writes the checks, and the ledger says so (`outcome: weekly_cap`).
 - **Checks rely on the examiner's reading** of the mold and the practice samples. A check built on a wrong idea of a reply can fail correct code, which would lead to the fallback.
 
 ## For a client

@@ -1,0 +1,1 @@
+{"id":"M1","at":"2026-12-18T18:21:12.130Z","run_id":"probe-2026-12-18","product_id":null,"purpose":"examine-probe","ref":"openrouter-probe","provider":"openrouter","model":"openai/gpt-6-luna","tokens_in":876,"tokens_out":720,"usage_source":"provider","cost_usd":0.000448,"cost_kind":"billed","ms":5831,"outcome":"ok"}
