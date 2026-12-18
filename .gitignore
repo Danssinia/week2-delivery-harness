@@ -24,3 +24,6 @@ logs/
 # Practice runs' conversations (factory-contract-check, product ids check-*). Real products'
 # conversations/ are committed: Final 3 needs them.
 conversations/practice/
+
+# Private keys (the GitHub App key lives outside the repo; never commit one)
+*.pem
