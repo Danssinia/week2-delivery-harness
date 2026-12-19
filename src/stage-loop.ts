@@ -145,6 +145,9 @@ You may add helper files under \`src/\`. Do not edit anything under \`harness/\`
 - Read EVERY field of a service reply with \`readField\` / \`readCents\` from \`harness/fields.ts\`
   (\`import { readCents, readField } from "../harness/fields.js"\`), passing ctx so the match is logged. Use the names in
   \`harness/world-samples.json\`: a real sample's names, or \`assumed_fields\` (DEFAULT) for tools with no sample.
+- A tool with no real sample in \`harness/world-samples.json\` (it is listed in \`no_data\`, or only has a \`shapes\` entry with
+  names): read its reply ONLY through readField/readCents. If a field you need is missing, do not guess a name, a default or
+  an id: hand the ticket to a person with the reason (the field is logged once). Never build an id from another id.
 - Tool names and argument names: \`harness/world-tools.json\`. Real replies from the client's practice services and their
   policy pages: \`harness/world-samples.json\` (when present): use their field names. Still read replies tolerantly.
 - Dates: use \`delivery.virtual_now\`, never the machine clock. Money: whole cents, never floats for sums.

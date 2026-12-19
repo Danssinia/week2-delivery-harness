@@ -19,6 +19,7 @@ import type { Ledger } from "./ledger.js";
 import { firstJson } from "./model-json.js";
 import { withCallContext } from "./model-router.js";
 import type { ReaderModel } from "./ticket-reader.js";
+import { isMoneyTool } from "./runtime/harness-ops.js";
 import { MUTATING_TOOLS, type WorldClient } from "./world-client.js";
 
 type Tool = { name: string; inputSchema?: Record<string, unknown> };
@@ -43,6 +44,18 @@ export interface WorldSamples {
   assumed_fields?: { source: "DEFAULT"; note: string; tools: Record<string, string[]> };
   policy_pages: Array<{ id: string; text: string }>;
   replies: Array<{ tool: string; args: Record<string, unknown>; reply: unknown }>;
+  /**
+   * Replies that held no record, only a shape: the field names the tool answers with, empty lists
+   * shown as [] (the item fields inside are unknown). Learned by probing; names only, no values.
+   */
+  shapes?: Array<{ tool: string; args: Record<string, unknown>; shape: unknown }>;
+}
+
+/** One read-only probe of the practice copy, for the ledger. */
+export interface Probe {
+  tool: string;
+  args: Record<string, unknown>;
+  outcome: "data" | "shape" | "empty" | `error:${string}`;
 }
 
 /** Keeps the shape, cuts the size: strings to `str` chars, arrays to `arr` items, depth to 6. */
@@ -163,7 +176,7 @@ export async function collectWorldSamples(o: {
         try {
           const reply = await o.world.call(t.name, args, { budgetMs: Math.min(8_000, left()) });
           seen.push(reply);
-          if (hasData(reply)) {
+          if (hasData(reply) || hasContent(reply)) {
             samples.replies.push({ tool: t.name, args, reply: maskSecrets(trim(reply)) });
             break;
           }
@@ -175,6 +188,12 @@ export async function collectWorldSamples(o: {
   }
   samples.no_data = lookups.map((t) => t.name).filter((n) => !samples.replies.some((r) => r.tool === n));
   return bound(samples);
+}
+
+/** Recomputes `no_data` after probing: a tool with a real reply or a shape is no longer without data. */
+export function refreshNoData(s: WorldSamples, tools: Tool[]): WorldSamples {
+  s.no_data = tools.filter(isReadOnlyTool).map((t) => t.name).filter((n) => !s.replies.some((r) => r.tool === n) && !(s.shapes ?? []).some((x) => x.tool === n));
+  return s;
 }
 
 /** Keeps the file under `max` characters: shorter replies first, then fewer of them. */
@@ -201,6 +220,98 @@ export function hasData(v: unknown, depth = 0): boolean {
   if (Array.isArray(v)) return v.length > 0;
   if (isObj(v)) return Object.entries(v).some(([k, x]) => ((/(^|_)id$/i.test(k) && (typeof x === "string" || typeof x === "number") && String(x) !== "") || hasData(x, depth + 1)));
   return false;
+}
+
+const NOISE_KEY = /^(ok|success|count|total|limit|offset|page|status_code)$/i;
+/**
+ * A reply that holds real values even without an id or a list: a non-empty string, a non-zero
+ * number or a boolean under a key that is not just bookkeeping (e.g. kitchen cut-off times).
+ * Larkspur 2026-12-19: such replies were thrown away, so every run had 0 sample replies.
+ */
+export function hasContent(v: unknown, depth = 0, key = ""): boolean {
+  if (depth > 5) return false;
+  if (typeof v === "string") return v.trim() !== "" && !NOISE_KEY.test(key);
+  if (typeof v === "number") return v !== 0 && !NOISE_KEY.test(key);
+  if (typeof v === "boolean") return !NOISE_KEY.test(key);
+  if (Array.isArray(v)) return v.some((x) => hasContent(x, depth + 1, key));
+  if (isObj(v)) return Object.entries(v).some(([k, x]) => hasContent(x, depth + 1, k));
+  return false;
+}
+
+/** The names of a reply without its values: lists become [] or [item shape]; leaves become their type. */
+export function shapeOf(v: unknown, depth = 0): unknown {
+  if (depth > 5) return "…";
+  if (Array.isArray(v)) return v.length ? [shapeOf(v[0], depth + 1)] : [];
+  if (isObj(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shapeOf(x, depth + 1)]));
+  return v === null ? "null" : typeof v;
+}
+
+/**
+ * When the first sampling found no reply with data, the HARNESS (never the product) probes the
+ * practice copy again with READ-ONLY calls only (isReadOnlyTool: a read verb, no idempotency key,
+ * never a mutating, money or factory tool): each list/search tool with its enum values and a limit,
+ * then every lookup that needs an id, using ids found in the replies so far. Replies with data go
+ * into `samples.replies`, empty ones into `samples.shapes` (their field names). Every probe is
+ * returned for the ledger. Nothing here can change state: a tool that is not a plain lookup is
+ * refused before it is called.
+ */
+export async function probeReadOnly(o: {
+  world: WorldClient;
+  tools: Tool[];
+  view: Record<string, unknown>;
+  samples: WorldSamples;
+  logger: Logger;
+  ids: Record<string, unknown>;
+  maxCalls?: number;
+  budgetMs?: number;
+}): Promise<Probe[]> {
+  const probes: Probe[] = [];
+  const deadline = Date.now() + (o.budgetMs ?? 25_000);
+  const maxCalls = o.maxCalls ?? 24;
+  const viewIds = [...new Set(JSON.stringify(o.view).match(ID) ?? [])];
+  const seen: unknown[] = [o.view, ...o.samples.replies.map((r) => r.reply)];
+  const lookups = o.tools.filter((t) => isReadOnlyTool(t) && !isMoneyTool(t.name));
+  const tried = new Set<string>();
+  const variants = (t: Tool): Array<Record<string, unknown>> => {
+    const props = (t.inputSchema?.properties as Record<string, { type?: string; enum?: unknown[] }> | undefined) ?? {};
+    const base = argsFor(t, seen, viewIds);
+    if (!base) return [];
+    const out: Array<Record<string, unknown>> = [base];
+    for (const [name, p] of Object.entries(props)) {
+      if (name in base || name === "idempotency_key") continue;
+      for (const e of p.enum ?? []) out.push({ ...base, [name]: e });
+      if (/^(limit|page_size|per_page)$/i.test(name)) out.push({ ...base, [name]: 50 });
+    }
+    return out;
+  };
+  for (let pass = 0; pass < 2; pass++) {
+    for (const t of lookups) {
+      for (const args of variants(t)) {
+        if (probes.length >= maxCalls || Date.now() > deadline) return probes;
+        const key = `${t.name} ${JSON.stringify(args)}`;
+        if (tried.has(key)) continue;
+        tried.add(key);
+        // The same guard as the sampler, once more, at the call: only plain lookups are ever called.
+        if (!isReadOnlyTool(t) || isMoneyTool(t.name) || "idempotency_key" in args) continue;
+        try {
+          const reply = await o.world.call(t.name, args, { budgetMs: Math.max(1_000, Math.min(6_000, deadline - Date.now())) });
+          seen.push(reply);
+          if (hasData(reply) || hasContent(reply)) {
+            probes.push({ tool: t.name, args, outcome: "data" });
+            if (!o.samples.replies.some((r) => r.tool === t.name)) o.samples.replies.push({ tool: t.name, args, reply: maskSecrets(trim(reply)) });
+          } else if (isObj(reply) && Object.keys(reply).length) {
+            probes.push({ tool: t.name, args, outcome: "shape" });
+            const shapes = (o.samples.shapes ??= []);
+            if (!shapes.some((x) => x.tool === t.name)) shapes.push({ tool: t.name, args, shape: shapeOf(reply) });
+          } else probes.push({ tool: t.name, args, outcome: "empty" });
+        } catch (err) {
+          probes.push({ tool: t.name, args, outcome: `error:${String((err as Error).message ?? err).slice(0, 60)}` });
+        }
+      }
+    }
+  }
+  o.logger.event("world_probe", { ...o.ids, probes: probes.length, data: probes.filter((p) => p.outcome === "data").length });
+  return probes;
 }
 
 /** The argument sets to try for one lookup, first the precise one, then broader ones. */

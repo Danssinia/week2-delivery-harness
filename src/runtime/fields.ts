@@ -54,9 +54,17 @@ function find(v: unknown, wanted: string[], depth = 0): { key: string; value: un
   return undefined;
 }
 
+const MISSING_LOGGED = new Set<string>();
+
 export function readField(reply: unknown, name: string, ctx?: Pick<ProductContext, "log">): { key: string; value: unknown } | undefined {
   const r = find(reply, fieldVariants(name));
-  if (!r) ctx?.log("field_missing", { wanted: name });
+  if (!r) {
+    // Logged once per name (Larkspur 2026-12-19: 2456 identical lines): the caller hands off, never guesses.
+    if (!MISSING_LOGGED.has(name)) {
+      MISSING_LOGGED.add(name);
+      ctx?.log("field_missing", { wanted: name });
+    }
+  }
   else if (snake(r.key) !== snake(name)) ctx?.log("field_matched", { wanted: name, matched: r.key });
   return r;
 }

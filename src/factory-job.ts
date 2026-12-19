@@ -40,7 +40,7 @@ import { runKey } from "./run-scope.js";
 import type { VersionManager } from "./runtime/versions.js";
 import type { ReaderModel } from "./ticket-reader.js";
 import { createWorldClient, isTryAgain, TRY_AGAIN_PAUSES_MS, WorldError, type WorldConnection } from "./world-client.js";
-import { assumeReplyFields, collectWorldSamples, samplesFile } from "./world-samples.js";
+import { assumeReplyFields, bound, collectWorldSamples, probeReadOnly, refreshNoData, samplesFile } from "./world-samples.js";
 import { join } from "node:path";
 import { rememberWorldTools } from "./world-tools.js";
 import { retryRead } from "./setup-retry.js";
@@ -130,7 +130,14 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
       setState("discovering", { stage: "world samples" });
       const sId = ledger.reserveStage(productId);
       const sT0 = now();
-      const samples = await collectWorldSamples({ world, tools, view, logger, ids, read });
+      let samples = await collectWorldSamples({ world, tools, view, logger, ids, read });
+      // No sample reply at all: the harness probes the practice copy again, read-only, and records every probe.
+      if (!samples.replies.length) {
+        const pT0 = now();
+        const probes = await probeReadOnly({ world, tools, view, samples, logger, ids });
+        samples = bound(refreshNoData(samples, tools));
+        ledger.stage({ run_id: order.run_id, product_id: productId, stage: "probe", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: now() - pT0, outcome: samples.replies.length || samples.shapes?.length ? "learned" : "nothing", version: "1.0.0", note: `${probes.length} read-only probe(s): ${probes.map((p) => `${p.tool}${JSON.stringify(p.args).slice(0, 60)}=${p.outcome}`).join("; ")}`.slice(0, 1_500) });
+      }
       ledger.stage({ run_id: order.run_id, product_id: productId, stage: "samples", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: now() - sT0, outcome: "ok", version: "1.0.0", note: `${samples.policy_pages.length} policy pages, ${samples.replies.length} sample replies (${samples.replies.map((r) => r.tool).join(", ") || "none"})` }, sId);
 
       // Discovery → mold v1.
