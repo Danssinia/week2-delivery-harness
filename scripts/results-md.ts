@@ -34,7 +34,7 @@ p("|---|---|---|---|---|");
 for (const r of scores.runs) {
   const rel = releases.filter((x) => x.run_id === r.run_id).map((x) => `${x.version} ${x.kind}`).join(", ") || "—";
   const f = join("deliveries", `${r.run_id}.jsonl`);
-  p(`| \`${r.run_id}\` | ${r.scenario} | ${r.composite}${r.baseline ? ` (no-app baseline ${r.baseline})` : ""}${r.note ? `, ${r.note}` : ""} | ${rel} | ${existsSync(f) ? lines(f).length : "—"} |`);
+  p(`| \`${r.run_id}\` | ${r.scenario} | ${r.composite ?? "not available"}${r.baseline ? ` (no-app baseline ${r.baseline})` : ""}${r.note ? `, ${r.note}` : ""} | ${rel} | ${existsSync(f) ? lines(f).length : "—"} |`);
 }
 
 const runs = [...new Set(stages.map((s) => s.run_id).filter(Boolean))] as string[];

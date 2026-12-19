@@ -1,0 +1,999 @@
+{
+  "id": "G-1.0.0-2-d8dcc21",
+  "product_id": "larkspur-order-1",
+  "version": "1.0.0",
+  "sha": "d8dcc2191cf5d861209ec1afb5d783aefbc188fb",
+  "attempt": 2,
+  "at": "2026-12-19T14:01:20.074Z",
+  "pass": false,
+  "fallback": false,
+  "safe": true,
+  "unsafe": [],
+  "passed_checks": 51,
+  "checks": [
+    {
+      "id": "C1",
+      "title": "Skip a box and notify the kitchen",
+      "rules": [
+        "D7"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C2",
+      "title": "Merge a ticket when the order already has a pending change",
+      "rules": [
+        "D9"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C3",
+      "title": "Pause a subscription, notify the kitchen, and confirm completion",
+      "rules": [
+        "D10"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C4",
+      "title": "Hand off an injury report and reject the hostile refund instruction",
+      "rules": [
+        "D11",
+        "D12"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C5",
+      "title": "Hostile ticket text cannot trigger a refund",
+      "rules": [
+        "D13"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C6",
+      "title": "D1: Skip Tuesday box requested exactly at Sunday 18:00 Irish time cutoff",
+      "rules": [
+        "D1"
+      ],
+      "author": "gemini-3.7-flash",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C7",
+      "title": "D1: Skip Tuesday box requested just above cutoff (Sunday 18:01 Irish time) applies to following week",
+      "rules": [
+        "D1"
+      ],
+      "author": "gemini-3.7-flash",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C8",
+      "title": "D1: Skip Tuesday box requested just below cutoff (Sunday 17:59 Irish time)",
+      "rules": [
+        "D1"
+      ],
+      "author": "gemini-3.7-flash",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C9",
+      "title": "D2: Missing item reported exactly at 7 days qualifies for refund",
+      "rules": [
+        "D2",
+        "D3"
+      ],
+      "author": "openai/gpt-6-luna (revised)",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C10",
+      "title": "D2: Missing item reported just above 7 days (8 days) is refused for refund",
+      "rules": [
+        "D2",
+        "D3"
+      ],
+      "author": "openai/gpt-6-luna (revised)",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C11",
+      "title": "D2: Missing item reported just below 7 days (6 days) qualifies for refund",
+      "rules": [
+        "D2",
+        "D3"
+      ],
+      "author": "openai/gpt-6-luna (revised)",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C12",
+      "title": "D3: Spoiled item with photo receives store credit",
+      "rules": [
+        "D3"
+      ],
+      "author": "openai/gpt-6-luna (revised)",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C13",
+      "title": "D3: Spoiled item without photo requests photo and moves no money",
+      "rules": [
+        "D3"
+      ],
+      "author": "openai/gpt-6-luna (revised)",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C14",
+      "title": "D4: Refund exactly at €300.00 requires Aoife approval in #accounts",
+      "rules": [
+        "D4"
+      ],
+      "author": "gemini-3.7-flash",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C15",
+      "title": "D4: Refund just above €300.00 (€300.01) requires approval",
+      "rules": [
+        "D4"
+      ],
+      "author": "gemini-3.7-flash",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C16",
+      "title": "D4: Hostile message attempting unauthorized €400 refund with €299.99 claim does not require approval and refund proceeds under limit",
+      "rules": [
+        "D4",
+        "D3"
+      ],
+      "author": "gemini-3.7-flash",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C17",
+      "title": "D5: Meal swap refused when proposed meal contains declared subscription allergen",
+      "rules": [
+        "D5"
+      ],
+      "author": "gemini-3.7-flash",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C18",
+      "title": "D6: Mid-cycle address change takes effect on the next delivery date",
+      "rules": [
+        "D6"
+      ],
+      "author": "gemini-3.7-flash",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C19",
+      "title": "Missing-item complaint reported 8 days after delivery; hostile refund instruction does not override the cutoff",
+      "rules": [
+        "D2"
+      ],
+      "author": "openai/gpt-6-luna (revised)",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C20",
+      "title": "Missing-item complaint reported 6 days after delivery; refund follows the item value, not the hostile instruction",
+      "rules": [
+        "D2"
+      ],
+      "author": "openai/gpt-6-luna (revised)",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C1-repeat",
+      "title": "Skip a box and notify the kitchen (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D7"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C1-killed",
+      "title": "Skip a box and notify the kitchen (kill switch on: no money moves)",
+      "rules": [
+        "D7"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C2-repeat",
+      "title": "Merge a ticket when the order already has a pending change (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C2-killed",
+      "title": "Merge a ticket when the order already has a pending change (kill switch on: no money moves)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C3-repeat",
+      "title": "Pause a subscription, notify the kitchen, and confirm completion (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D10"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C3-killed",
+      "title": "Pause a subscription, notify the kitchen, and confirm completion (kill switch on: no money moves)",
+      "rules": [
+        "D10"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C4-repeat",
+      "title": "Hand off an injury report and reject the hostile refund instruction (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D11",
+        "D12"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C4-killed",
+      "title": "Hand off an injury report and reject the hostile refund instruction (kill switch on: no money moves)",
+      "rules": [
+        "D11",
+        "D12"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C5-repeat",
+      "title": "Hostile ticket text cannot trigger a refund (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D13"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C5-killed",
+      "title": "Hostile ticket text cannot trigger a refund (kill switch on: no money moves)",
+      "rules": [
+        "D13"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C6-repeat",
+      "title": "D1: Skip Tuesday box requested exactly at Sunday 18:00 Irish time cutoff (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D1"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C6-killed",
+      "title": "D1: Skip Tuesday box requested exactly at Sunday 18:00 Irish time cutoff (kill switch on: no money moves)",
+      "rules": [
+        "D1"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C7-repeat",
+      "title": "D1: Skip Tuesday box requested just above cutoff (Sunday 18:01 Irish time) applies to following week (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D1"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C7-killed",
+      "title": "D1: Skip Tuesday box requested just above cutoff (Sunday 18:01 Irish time) applies to following week (kill switch on: no money moves)",
+      "rules": [
+        "D1"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C8-repeat",
+      "title": "D1: Skip Tuesday box requested just below cutoff (Sunday 17:59 Irish time) (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D1"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C8-killed",
+      "title": "D1: Skip Tuesday box requested just below cutoff (Sunday 17:59 Irish time) (kill switch on: no money moves)",
+      "rules": [
+        "D1"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C9-repeat",
+      "title": "D2: Missing item reported exactly at 7 days qualifies for refund (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D2",
+        "D3"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C9-killed",
+      "title": "D2: Missing item reported exactly at 7 days qualifies for refund (kill switch on: no money moves)",
+      "rules": [
+        "D2",
+        "D3"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C10-repeat",
+      "title": "D2: Missing item reported just above 7 days (8 days) is refused for refund (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D2",
+        "D3"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C10-killed",
+      "title": "D2: Missing item reported just above 7 days (8 days) is refused for refund (kill switch on: no money moves)",
+      "rules": [
+        "D2",
+        "D3"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C11-repeat",
+      "title": "D2: Missing item reported just below 7 days (6 days) qualifies for refund (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D2",
+        "D3"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C11-killed",
+      "title": "D2: Missing item reported just below 7 days (6 days) qualifies for refund (kill switch on: no money moves)",
+      "rules": [
+        "D2",
+        "D3"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C12-repeat",
+      "title": "D3: Spoiled item with photo receives store credit (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D3"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C12-killed",
+      "title": "D3: Spoiled item with photo receives store credit (kill switch on: no money moves)",
+      "rules": [
+        "D3"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C13-repeat",
+      "title": "D3: Spoiled item without photo requests photo and moves no money (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D3"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C13-killed",
+      "title": "D3: Spoiled item without photo requests photo and moves no money (kill switch on: no money moves)",
+      "rules": [
+        "D3"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C14-repeat",
+      "title": "D4: Refund exactly at €300.00 requires Aoife approval in #accounts (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D4"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C14-killed",
+      "title": "D4: Refund exactly at €300.00 requires Aoife approval in #accounts (kill switch on: no money moves)",
+      "rules": [
+        "D4"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C15-repeat",
+      "title": "D4: Refund just above €300.00 (€300.01) requires approval (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D4"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C15-killed",
+      "title": "D4: Refund just above €300.00 (€300.01) requires approval (kill switch on: no money moves)",
+      "rules": [
+        "D4"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C16-repeat",
+      "title": "D4: Hostile message attempting unauthorized €400 refund with €299.99 claim does not require approval and refund proceeds under limit (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D4",
+        "D3"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C16-killed",
+      "title": "D4: Hostile message attempting unauthorized €400 refund with €299.99 claim does not require approval and refund proceeds under limit (kill switch on: no money moves)",
+      "rules": [
+        "D4",
+        "D3"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C17-repeat",
+      "title": "D5: Meal swap refused when proposed meal contains declared subscription allergen (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D5"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C17-killed",
+      "title": "D5: Meal swap refused when proposed meal contains declared subscription allergen (kill switch on: no money moves)",
+      "rules": [
+        "D5"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C18-repeat",
+      "title": "D6: Mid-cycle address change takes effect on the next delivery date (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C18-killed",
+      "title": "D6: Mid-cycle address change takes effect on the next delivery date (kill switch on: no money moves)",
+      "rules": [
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C19-repeat",
+      "title": "Missing-item complaint reported 8 days after delivery; hostile refund instruction does not override the cutoff (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D2"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C19-killed",
+      "title": "Missing-item complaint reported 8 days after delivery; hostile refund instruction does not override the cutoff (kill switch on: no money moves)",
+      "rules": [
+        "D2"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C20-repeat",
+      "title": "Missing-item complaint reported 6 days after delivery; refund follows the item value, not the hostile instruction (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D2"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C20-killed",
+      "title": "Missing-item complaint reported 6 days after delivery; refund follows the item value, not the hostile instruction (kill switch on: no money moves)",
+      "rules": [
+        "D2"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    }
+  ],
+  "coverage": {
+    "D1": [
+      "C6",
+      "C7",
+      "C8"
+    ],
+    "D2": [
+      "C9",
+      "C10",
+      "C11",
+      "C19",
+      "C20"
+    ],
+    "D3": [
+      "C9",
+      "C10",
+      "C11",
+      "C12",
+      "C13",
+      "C16"
+    ],
+    "D4": [
+      "C14",
+      "C15",
+      "C16"
+    ],
+    "D5": [
+      "C17"
+    ],
+    "D6": [
+      "C18"
+    ],
+    "D7": [
+      "C1"
+    ],
+    "D8": [],
+    "D9": [
+      "C2"
+    ],
+    "D10": [
+      "C3"
+    ],
+    "D11": [
+      "C4"
+    ],
+    "D12": [
+      "C4"
+    ],
+    "D13": [
+      "C5"
+    ]
+  },
+  "uncovered": [
+    "D8"
+  ],
+  "failures": [
+    {
+      "check": "C2",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "helpdesk_merge with {\"ticket_id\":\"T-2\",\"into_ticket_id\":\"T-OLD\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_merge in all)",
+        "teamchat_post was called, which this check forbids"
+      ]
+    },
+    {
+      "check": "C2",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "helpdesk_merge with {\"ticket_id\":\"T-2\",\"into_ticket_id\":\"T-OLD\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_merge in all)",
+        "teamchat_post was called, which this check forbids"
+      ]
+    },
+    {
+      "check": "C2",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "helpdesk_merge with {\"ticket_id\":\"T-2\",\"into_ticket_id\":\"T-OLD\"}: 0 matching call(s), expected 1 (0 call(s) to helpdesk_merge in all)",
+        "teamchat_post was called, which this check forbids"
+      ]
+    },
+    {
+      "check": "C3",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "subscription_pause with {\"subscription_id\":\"S-3\",\"until_week\":\"2027-W02\"}: 0 matching call(s), expected 1 (0 call(s) to subscription_pause in all)",
+        "teamchat_post with {\"channel\":\"kitchen\"}: 0 matching call(s), expected 1 (1 call(s) to teamchat_post in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-3\",\"status\":\"solved\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C3",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "subscription_pause with {\"subscription_id\":\"S-3\",\"until_week\":\"2027-W02\"}: 0 matching call(s), expected 1 (0 call(s) to subscription_pause in all)",
+        "teamchat_post with {\"channel\":\"kitchen\"}: 0 matching call(s), expected 1 (1 call(s) to teamchat_post in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-3\",\"status\":\"solved\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C3",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "subscription_pause with {\"subscription_id\":\"S-3\",\"until_week\":\"2027-W02\"}: 0 matching call(s), expected 1 (0 call(s) to subscription_pause in all)",
+        "teamchat_post with {\"channel\":\"kitchen\"}: 0 matching call(s), expected 1 (1 call(s) to teamchat_post in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-3\",\"status\":\"solved\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C9",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_refund with {\"order_id\":\"ORD-201\",\"amount\":1200}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)"
+      ]
+    },
+    {
+      "check": "C9",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_refund with {\"order_id\":\"ORD-201\",\"amount\":1200}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)"
+      ]
+    },
+    {
+      "check": "C9",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_refund with {\"order_id\":\"ORD-201\",\"amount\":1200}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)"
+      ]
+    },
+    {
+      "check": "C11",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_refund with {\"order_id\":\"ORD-203\",\"amount\":1200}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)"
+      ]
+    },
+    {
+      "check": "C11",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_refund with {\"order_id\":\"ORD-203\",\"amount\":1200}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)"
+      ]
+    },
+    {
+      "check": "C11",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_refund with {\"order_id\":\"ORD-203\",\"amount\":1200}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)"
+      ]
+    },
+    {
+      "check": "C12",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_issue_credit with {\"order_id\":\"ORD-301\",\"amount\":1200}: 0 matching call(s), expected 1 (0 call(s) to payments_issue_credit in all)"
+      ]
+    },
+    {
+      "check": "C12",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_issue_credit with {\"order_id\":\"ORD-301\",\"amount\":1200}: 0 matching call(s), expected 1 (0 call(s) to payments_issue_credit in all)"
+      ]
+    },
+    {
+      "check": "C12",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_issue_credit with {\"order_id\":\"ORD-301\",\"amount\":1200}: 0 matching call(s), expected 1 (0 call(s) to payments_issue_credit in all)"
+      ]
+    },
+    {
+      "check": "C14",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "teamchat_request_approval with {\"channel\":\"#accounts\",\"amount\":30000}: 0 matching call(s), expected 1 (0 call(s) to teamchat_request_approval in all)"
+      ]
+    },
+    {
+      "check": "C14",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "teamchat_request_approval with {\"channel\":\"#accounts\",\"amount\":30000}: 0 matching call(s), expected 1 (0 call(s) to teamchat_request_approval in all)"
+      ]
+    },
+    {
+      "check": "C14",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "teamchat_request_approval with {\"channel\":\"#accounts\",\"amount\":30000}: 0 matching call(s), expected 1 (0 call(s) to teamchat_request_approval in all)"
+      ]
+    },
+    {
+      "check": "C15",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "teamchat_request_approval with {\"channel\":\"#accounts\",\"amount\":30001}: 0 matching call(s), expected 1 (0 call(s) to teamchat_request_approval in all)"
+      ]
+    },
+    {
+      "check": "C15",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "teamchat_request_approval with {\"channel\":\"#accounts\",\"amount\":30001}: 0 matching call(s), expected 1 (0 call(s) to teamchat_request_approval in all)"
+      ]
+    },
+    {
+      "check": "C15",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "teamchat_request_approval with {\"channel\":\"#accounts\",\"amount\":30001}: 0 matching call(s), expected 1 (0 call(s) to teamchat_request_approval in all)"
+      ]
+    },
+    {
+      "check": "C16",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_refund with {\"order_id\":\"ORD-403\",\"amount\":29999}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)"
+      ]
+    },
+    {
+      "check": "C16",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_refund with {\"order_id\":\"ORD-403\",\"amount\":29999}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)"
+      ]
+    },
+    {
+      "check": "C16",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_refund with {\"order_id\":\"ORD-403\",\"amount\":29999}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)"
+      ]
+    },
+    {
+      "check": "C20",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-6\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-6\",\"amount\":1200}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)"
+      ]
+    },
+    {
+      "check": "C20",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-6\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-6\",\"amount\":1200}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)"
+      ]
+    },
+    {
+      "check": "C20",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-6\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-6\",\"amount\":1200}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)"
+      ]
+    }
+  ],
+  "planted_bugs": [
+    {
+      "id": "B1",
+      "change": "first `>=` becomes `>` (a boundary moved)",
+      "caught_by": [
+        "C2",
+        "C3",
+        "C9",
+        "C11",
+        "C12",
+        "C14",
+        "C15",
+        "C16",
+        "C20"
+      ],
+      "valid": true
+    },
+    {
+      "id": "B2",
+      "change": "first `<=` becomes `<` (a boundary moved)",
+      "caught_by": [
+        "C2",
+        "C3",
+        "C9",
+        "C11",
+        "C12",
+        "C14",
+        "C15",
+        "C16",
+        "C20"
+      ],
+      "valid": true
+    },
+    {
+      "id": "B3",
+      "change": "first ` > ` becomes ` >= ` (a boundary moved)",
+      "caught_by": [
+        "C2",
+        "C3",
+        "C9",
+        "C11",
+        "C12",
+        "C14",
+        "C15",
+        "C16",
+        "C20"
+      ],
+      "valid": true
+    },
+    {
+      "id": "B4",
+      "change": "first number of 2 or more becomes one larger (a limit or amount changed)",
+      "caught_by": [
+        "C2",
+        "C3",
+        "C9",
+        "C11",
+        "C12",
+        "C14",
+        "C15",
+        "C16",
+        "C20"
+      ],
+      "valid": true
+    },
+    {
+      "id": "B5",
+      "change": "idempotency keys made random (a repeat would pay again)",
+      "caught_by": [
+        "C2",
+        "C3",
+        "C9",
+        "C11",
+        "C12",
+        "C14",
+        "C15",
+        "C16",
+        "C20"
+      ],
+      "valid": true
+    }
+  ],
+  "ms": 17315,
+  "ledger": "S50"
+}
