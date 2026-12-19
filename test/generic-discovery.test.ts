@@ -181,7 +181,7 @@ describe("a discovery run", () => {
 
     // Ledger: model calls under discovery's ref, and one stage line that sums them.
     const calls = ledger.read("prod-1", "model-calls");
-    expect(calls.length).toBe(4); // plan, follow-up 1, follow-up 2 (none), mold
+    expect(calls.length).toBe(3); // plan, follow-up 1 (its question is a near-duplicate of the channels topic: nothing asked, so no round 2), mold
     expect(calls.every((c) => c.ref === "discovery:ord-1" && c.purpose === "discovery")).toBe(true);
     const [stage] = ledger.read("prod-1", "stages");
     expect(stage).toMatchObject({ id: out.stageId, stage: "discovery", harness: "harness", model: "fake-nemotron", tokens_in: 400, tokens_out: 80, outcome: "ok" });
