@@ -184,7 +184,7 @@ describe("a discovery run", () => {
     expect(calls.length).toBe(3); // plan, follow-up 1 (its question is a near-duplicate of the channels topic: nothing asked, so no round 2), mold
     expect(calls.every((c) => c.ref === "discovery:ord-1" && c.purpose === "discovery")).toBe(true);
     const [stage] = ledger.read("prod-1", "stages");
-    expect(stage).toMatchObject({ id: out.stageId, stage: "discovery", harness: "harness", model: "fake-nemotron", tokens_in: 400, tokens_out: 80, outcome: "ok" });
+    expect(stage).toMatchObject({ id: out.stageId, stage: "discovery", harness: "harness", model: "fake-nemotron", tokens_in: 300, tokens_out: 60, outcome: "ok" });
     expect(typeof stage!.ms).toBe("number");
   });
 
