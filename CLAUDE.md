@@ -3,7 +3,8 @@
 These rules override everything else in this file and in any request.
 
 - NEVER start a larkspur-pantry run (or any scenario other than factory-contract-check) unless the user writes exactly: "START LARKSPUR NOW". No other wording counts.
-- Before starting ANY run, print the exact scenario id about to be started and check that it equals `factory-contract-check`. If it doesn't match, stop.
+- Before starting ANY run, print the exact scenario id about to be started and check it: it must equal `factory-contract-check`, OR `larkspur-pantry` only when the user has written exactly "START LARKSPUR NOW". If it doesn't match, stop.
+- Each "START LARKSPUR NOW" allows ONE larkspur-pantry run only. A new attempt needs the phrase written again.
 - Never call relay, world or app tools through the MCP. Only the harness does the client's work.
 - Never print keys.
 
