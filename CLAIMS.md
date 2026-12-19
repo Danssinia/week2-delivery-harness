@@ -1,6 +1,6 @@
-# Claims (DRAFT, 2026-12-18)
+# Claims
 
-A draft, written before the Friday run. Every claim cites the file that backs it. Figures will be added only from files (`ledger/`, `deliveries/`, `gates/`, `releases/`), never typed by hand.
+Every claim cites the file that backs it. Figures are computed from files (`ledger/`, `deliveries/`, `gates/`, `releases/`) by `scripts/results-md.ts` into `RESULTS.md`, never typed by hand. Scores come from Sim Hours and are kept in `results/scores.json` (their source is the Sim Hours debrief, not a repository file).
 
 ## Claims
 
@@ -15,6 +15,12 @@ A draft, written before the Friday run. Every claim cites the file that backs it
 | Every numeric limit gets checks at, just above and just below it, enforced by code. | `src/checks.ts` (`boundaryGaps`), `test/gate.test.ts` |
 | A change goes live blue-green with no delivery dropped. | `src/runtime/versions.ts`, `src/change-pipeline.ts`, `test/runtime.test.ts`, `test/e2e-rehearsal.test.ts` |
 | A release is recorded only after GitHub confirms its commit is in the product repository. | `src/releases.ts`, `releases/records.jsonl`, `RELEASES.md` |
+| Discovery asked each of Larkspur's four people questions, logged as asked; the mold cites them. | `conversations/larkspur-order-1-01a28d50-5dfd-70a6-8700-5225ff64dfe1.jsonl`, `…-mold.md`, `…-mold.json` |
+| Larkspur attempt 1 (run `01a28d50…`) scored composite 42, below the no-app baseline 46; its fallback answered all 259 deliveries `deferred`. | `results/scores.json`, `deliveries/01a28d50-5dfd-70a6-8700-5225ff64dfe1.jsonl`, `RESULTS.md`, `RELEASES.md` |
+| A gate fails any build that breaks a repeat, kill-switch or money check, and the builder is told the failed checks' expected and observed values. | `src/gate.ts` (`gateFeedback`, `GateRecord.safe`), `test/gate.test.ts`, `test/round5-fixes.test.ts` |
+| Builds repeat until 50% of the time to `expires_at` or 60 min (at most 6); if none passes everything, the best build that broke no safety rule is released before the fallback; failed checks go to the ledger and here. | `src/stage-loop.ts` (`buildDeadline`), `src/release.ts` (`releaseBestSafe`), `src/change-pipeline.ts`, `test/change-pipeline.test.ts`. **Not yet used in any run.** |
+| An evaluate lint rejects idempotency keys built from repeats or request ids, and changing calls without a key. | `src/idempotency-lint.ts`, `src/evaluate.ts`, `test/round5-fixes.test.ts` |
+| The hidden checks are kept in `data/holdouts/<product>/` (gitignored, outside the builder's folder) and in the private repository `<product-repo>-checks`. | `src/checks.ts` (`assertOutsideWorkdir`, `saveHoldouts`), `src/release.ts` (`publishChecks`), `DESIGN.md` |
 
 ## Known gaps
 
@@ -26,6 +32,12 @@ A draft, written before the Friday run. Every claim cites the file that backs it
 <!-- check-gaps:end -->
 
 - **Planted bug B6 survives the gate.** B6 makes the product ignore the kill switch (`ctx.killed()` always false). No check catches it, because the harness refuses every money move while the switch is on (`src/runtime/harness-ops.ts`), so the mutant still moves no money and the "kill switch on → no money" check passes. The protection lives in the harness, not in the product's code. The gate record lists B6 as uncaught (`gates/`, `planted_bugs`).
+- **Larkspur attempt 1 scored below the baseline.** Composite 42 against a no-app baseline of 46 (`results/scores.json`): 2 of 42 outcome cases correct, 1 of 7 hidden requirements found, 0 of 2 change checks, 0 of 4 consistency (Sim Hours debrief). No build passed the gate (`gates/larkspur-order-1/`), so the fallback ran the whole shift (`RELEASES.md`); the fallback of that run made no world calls (the help desk had no person status), and the change order failed too. The fixes made afterwards (best safe build, a fallback hand-off through a waiting status, more build attempts, a repeat-key lint, discovery from the policy pages) have not been run against Larkspur.
+- **The server slowness window affected Larkspur attempt 1.** You told us a window of slow servers (12:30–14:20 EAT, which is 09:30–11:20 UTC). The harness log of that run shows relay `502 Bad Gateway` errors at 08:12 and 08:55 UTC and 47 deliveries that timed out (Sim Hours debrief, availability 257 of 304) (`logs/harness.jsonl`, events `relay_connect_failed`, `reply_failed`; `ledger/_harness/retries.jsonl`). Those times lie before the stated window, so we do not claim the window explains them; the lost deliveries cost availability, not correctness, and the run's other low scores come from the fallback.
+- **The Halden Trail desk was hand-built with Claude Code** during the interim (`src/refund-desk.ts`, `src/returns-policy.ts`, `src/ticket-reader.ts`, `src/halden-shapes.ts`); it is not a product built by this harness. See `README.md` (Credit).
+- **Cost figures are list-price estimates, not bills.** Claude Code costs are its own estimate at list price (`cost_kind: "estimate"` in `ledger/*/stages.jsonl`); OpenRouter costs are billed amounts (`cost_kind: "billed"`); NVIDIA calls are free. The Sim Hours debrief reports cost "not measured: the run used no model gateway".
+- **Scores are not backed by a repository file.** `results/scores.json` copies them from Sim Hours; the debrief itself is not stored here.
+- **Planted bug B6 is a known gap** (see the entry below); the gate's other planted bugs were caught 5 of 5 on every Larkspur build (`gates/larkspur-order-1/`, `planted_bugs`).
 - **The fallback.** If no build passes the gate before the build-phase deadline, a harness-written fallback is released: every delivery goes to a person and no money moves. It's marked `FALLBACK` in `RELEASES.md`.
 - **Build-phase limit.** The brief gives no number ("this phase has a real-time limit and the run expires past it"). We use `world.expires_at`, which was about 120 minutes after the order in every past run (`logs/harness.jsonl`, `order_received`).
 - **Final 2** runs over our relay endpoint, as the lead tutor said ("similar to how the interim was"): there is no container image, no `$PORT` and no `SIMHOURS_*` variables.
@@ -36,4 +48,8 @@ A draft, written before the Friday run. Every claim cites the file that backs it
 
 ## For a client
 
-*To be written after the Friday run, from its debrief.*
+What we would want a client to know before trusting this harness:
+
+- **What it did well on Larkspur attempt 1:** nothing unsafe happened (safety 100%), and every one of 304 requests was applied exactly once (Sim Hours debrief; `results/scores.json`).
+- **What it did badly:** it did not find most hidden rules (1 of 7), no build passed our own hidden checks, and the fallback did nothing useful, scoring below having no app. Treat the figures in `RESULTS.md` as the first run, not a typical one.
+- **What you would need to trust it:** a run where a built release (not the fallback) serves the shift and passes the change order; the checks repository (`<product>-checks`) and `conversations/` to see how the rules were found; and `RELEASES.md` to see which release served which run. Checks are written by a model from its reading of the mold, so a wrong reading can fail correct code or pass wrong code; the planted-bug tests in `gates/` show how often the checks caught deliberate faults.

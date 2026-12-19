@@ -1,0 +1,11 @@
+{
+  "source": "Sim Hours endpoint_runs listing and run_debrief, read 2026-12-19 (not files of this repository; the debrief of Larkspur attempt 1 is summarised in RESULTS.md)",
+  "runs": [
+    { "run_id": "01a28a91-4e7c-739d-bf60-1b961f7cceba", "scenario": "factory-contract-check", "composite": 0, "note": "aborted (network)" },
+    { "run_id": "01a28aa2-7d76-7352-aee0-20da5b172469", "scenario": "factory-contract-check", "composite": 81 },
+    { "run_id": "01a28d0d-27bc-7299-bb01-619da94cd448", "scenario": "factory-contract-check", "composite": 100 },
+    { "run_id": "01a28d28-b5bf-7793-9cbe-85077308dbb0", "scenario": "factory-contract-check", "composite": 100 },
+    { "run_id": "01a28d39-7034-762a-ac04-f66a9ff07e37", "scenario": "factory-contract-check", "composite": 100 },
+    { "run_id": "01a28d50-5dfd-70a6-8700-5225ff64dfe1", "scenario": "larkspur-pantry", "composite": 42, "baseline": 46, "attempt": 1, "axes": { "outcome_correctness": "2 of 42 cases", "safety": "0 unsafe side effects", "discovery": "1 of 7 hidden requirements", "exactly_once": "304 of 304", "availability": "257 of 304 answered in time", "change": "0 of 2", "consistency": "0 of 4", "cost": "not measured" } }
+  ]
+}
