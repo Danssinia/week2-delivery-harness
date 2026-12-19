@@ -17,7 +17,7 @@
 import { join } from "node:path";
 import type { BuilderRunner } from "./builder.js";
 import type { Clock } from "./build-job.js";
-import { examine, HARNESS_GUARDED_BUGS, reexamineSuspects, renderCoverage, sameFailureEveryTime, saveHoldouts, strengthenChecks, writeCheckGaps, writeGapLines, type Examined, type ExamineOptions } from "./checks.js";
+import { examine, HARNESS_GUARDED_BUGS, reexamineSuspects, renderCoverage, resolveConflicts, sameFailureEveryTime, saveHoldouts, strengthenChecks, writeCheckGaps, writeGapLines, type Examined, type ExamineOptions } from "./checks.js";
 import type { DeliveryContract } from "./delivery-contract.js";
 import { runGate, type GateRecord } from "./gate.js";
 import type { Ledger } from "./ledger.js";
@@ -358,6 +358,10 @@ export async function buildFirstRelease(
   const productId = i.mold.product_id;
   const examineOpts = { models: d.examinerModels, ledger: d.ledger, logger: d.logger, runId: i.runId, samples: i.samples, contract: i.contract, assumedFields: i.assumedFields };
   let examined = await examine(examineOpts, i.mold, i.worldTools);
+  // Checks that contradict each other (same amount, different decision) go back to the examiner once, before any build.
+  const conflicts = await resolveConflicts(examineOpts, i.mold, i.worldTools, examined);
+  examined = conflicts.examined;
+  if (conflicts.found.length && d.claimsPath) writeCheckGaps(d.claimsPath, productId, i.mold.mold_version, (examined.revisions ?? []).filter((r) => r.action === "kept"));
   saveHoldouts(i.holdoutDir, productId, i.mold.mold_version, examined);
   await publishChecks(d.repos, i.home, i.mold, examined).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
 

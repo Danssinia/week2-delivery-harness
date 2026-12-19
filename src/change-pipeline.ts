@@ -26,7 +26,7 @@ import type { Clock } from "./build-job.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { BuilderRunner } from "./builder.js";
-import { examine, saveHoldouts, writeCheckGaps, type Check, type Examined } from "./checks.js";
+import { examine, resolveConflicts, saveHoldouts, writeCheckGaps, type Check, type Examined } from "./checks.js";
 import type { DeliveryContract } from "./delivery-contract.js";
 import { evaluateProduct } from "./evaluate.js";
 import { runGate, type GateRecord } from "./gate.js";
@@ -262,6 +262,7 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
   const kept = i.checks.filter((c) => c.rules.every((x) => !touched.includes(x) && !applied.removed.includes(x)) && !c.author.startsWith("derived"));
   const examineOpts = { models: d.examinerModels, ledger: d.ledger, logger: d.logger, runId: i.runId, samples: i.samples, contract: i.contract, assumedFields: i.assumedFields };
   let examined: Examined = await examine({ ...examineOpts, only: touched, existing: kept }, v2, i.worldTools);
+  examined = (await resolveConflicts(examineOpts, v2, i.worldTools, examined)).examined;
   saveHoldouts(i.holdoutDir, productId, v2.mold_version, examined);
   await publishChecks(d.repos, i.home, v2, examined).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
   timeline.checks_ms = at();

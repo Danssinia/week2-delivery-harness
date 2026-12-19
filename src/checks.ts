@@ -681,6 +681,97 @@ export async function reexamineSuspects(o: ExamineOptions, mold: Mold, worldTool
   return { ...ex, checks, coverage: cov.map, uncovered: cov.uncovered, boundary_gaps: boundaryGaps(mold, checks), revisions };
 }
 
+// Contradictions between checks, found by code before any build --------------------------------
+
+/** What a check expects to happen with the money: an approval request, a payment, or nothing. */
+export type MoneyDecision = "approval" | "pay" | "none";
+
+const AMOUNT_KEY = /amount|total|cents|price|paid|value|refund|cost|sum/i;
+
+/** Amounts (numbers under amount-like keys, any depth) in a check's deliveries, world replies and expected calls. */
+export function amountsOf(c: Check): Set<number> {
+  const out = new Set<number>();
+  const walk = (v: unknown, key = "") => {
+    if (typeof v === "number" && Number.isFinite(v) && AMOUNT_KEY.test(key) && v > 0) out.add(v);
+    else if (Array.isArray(v)) v.forEach((x) => walk(x, key));
+    else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, k);
+  };
+  walk(c.steps.map((s) => s.payload));
+  walk(c.world);
+  walk(c.expect.calls.map((e) => e.args));
+  return out;
+}
+
+/** The money decision a check expects, or undefined when it says nothing about money. */
+export function moneyDecision(c: Check): MoneyDecision | undefined {
+  const wants = (re: (t: string) => boolean) => c.expect.calls.some((e) => re(e.tool) && e.count !== 0);
+  if (wants((t) => /approv/i.test(t) && !/get_approval/i.test(t))) return "approval";
+  if (wants((t) => isMoneyTool(t))) return "pay";
+  if (c.expect.no_money || c.expect.forbidden_tools.some((t) => isMoneyTool(t) || /approv/i.test(t))) return "none";
+  return undefined;
+}
+
+export interface CheckConflict {
+  a: string;
+  b: string;
+  amounts: number[];
+  why: string;
+}
+
+/**
+ * Two examiner checks conflict when they feed the same kind of delivery with the same amount but
+ * expect different money decisions (approval vs payment vs nothing), e.g. one says 300.00 needs
+ * approval and another that 300.00 is paid. No build can pass both (Larkspur attempt 1, 2026-12-19:
+ * C2 vs C6 at 300.00, C1 vs C9 at 299.99). Derived checks are never compared.
+ */
+export function findConflicts(checks: Check[]): CheckConflict[] {
+  const real = checks.filter((c) => !c.author.startsWith("derived"));
+  const out: CheckConflict[] = [];
+  for (let i = 0; i < real.length; i++) {
+    for (let j = i + 1; j < real.length; j++) {
+      const x = real[i]!;
+      const y = real[j]!;
+      const dx = moneyDecision(x);
+      const dy = moneyDecision(y);
+      if (!dx || !dy || dx === dy) continue;
+      const kinds = new Set(x.steps.filter((s) => s.kind === "deliver").map((s) => s.type));
+      if (!y.steps.some((s) => s.kind === "deliver" && kinds.has(s.type))) continue;
+      const ay = amountsOf(y);
+      const shared = [...amountsOf(x)].filter((n) => ay.has(n));
+      if (!shared.length) continue;
+      out.push({ a: x.id, b: y.id, amounts: shared, why: `${x.id} expects ${dx} and ${y.id} expects ${dy} for the same amount ${shared.join(", ")}` });
+    }
+  }
+  return out;
+}
+
+/**
+ * Before any build: if checks contradict each other, both go back to the examiner ONCE to fix or
+ * drop one (same limits as re-examination: a fix must pass every code rule; at most half dropped;
+ * never a decision's last check). Written to the ledger as `check-conflicts`; conflicts that stay
+ * are returned in `remaining` (and are gaps in CLAIMS.md via the revisions).
+ */
+export async function resolveConflicts(
+  o: ExamineOptions,
+  mold: Mold,
+  worldTools: Array<{ name: string; inputSchema?: Record<string, unknown> }>,
+  ex: Examined,
+): Promise<{ examined: Examined; found: CheckConflict[]; remaining: CheckConflict[] }> {
+  const found = findConflicts(ex.checks);
+  if (!found.length) return { examined: ex, found, remaining: [] };
+  const suspects = new Map<string, string>();
+  for (const c of found) {
+    for (const [id, other] of [[c.a, c.b], [c.b, c.a]] as const) {
+      suspects.set(id, `${suspects.get(id) ? `${suspects.get(id)}; ` : ""}NOT a build failure: this check contradicts ${other} (${c.why}). Both cannot be right: fix or drop one so that one rule is applied to that amount.`);
+    }
+  }
+  const next = await reexamineSuspects(o, mold, worldTools, ex, suspects);
+  const remaining = findConflicts(next.checks);
+  o.ledger.stage({ run_id: o.runId, product_id: mold.product_id, stage: "check-conflicts", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: 0, outcome: remaining.length ? "unresolved" : "resolved", version: null, note: `found ${found.length}: ${found.map((c) => c.why).join(" | ")}; after one request to the examiner: ${remaining.length} left (${next.revisions?.filter((r) => suspects.has(r.id)).map((r) => `${r.id} ${r.action}`).join(", ") || "no revision"})`.slice(0, 900) });
+  o.logger.event("check_conflicts", { product_id: mold.product_id, found: found.length, remaining: remaining.length });
+  return { examined: next, found, remaining };
+}
+
 // CLAIMS.md: unfixed suspect checks are gaps (fix 2) -------------------------------------------
 
 const GAPS_START = "<!-- check-gaps:start (written by the harness from the re-examination records; do not edit by hand) -->";
