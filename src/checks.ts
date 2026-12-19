@@ -17,7 +17,7 @@
  * file tools confined to that folder); the gate's runner refuses a holdout folder inside the
  * builder's work folder.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { Ledger } from "./ledger.js";
 import type { Logger } from "./log.js";
@@ -189,7 +189,7 @@ function parseObj(s: unknown, what: string): Record<string, unknown> {
  * tools must exist; no factory tool may be expected; idempotency keys and free text are never
  * compared; every step must fit the shared delivery contract (when given).
  */
-export function parseChecks(raw: RawCheck[], mold: Mold, tools: string[], author: string, startAt = 1, opts: { contract?: DeliveryContract } = {}): { checks: Check[]; dropped: Array<{ title: string; why: string }> } {
+export function parseChecks(raw: RawCheck[], mold: Mold, tools: string[], author: string, startAt = 1, opts: { contract?: DeliveryContract; assumedFields?: Record<string, string[]> } = {}): { checks: Check[]; dropped: Array<{ title: string; why: string }> } {
   const ids = new Set(mold.decisions.map((d) => d.id));
   const known = new Set(tools);
   const checks: Check[] = [];
@@ -213,6 +213,13 @@ export function parseChecks(raw: RawCheck[], mold: Mold, tools: string[], author
       }
       const world = parseObj(r.world_json, "world") as Record<string, WorldReply>;
       for (const t of Object.keys(world)) if (FACTORY_TOOLS.has(t)) delete world[t];
+      // A tool with no real sample has ONE shared list of assumed reply fields: fixtures use those names.
+      for (const [t, reply] of Object.entries(world)) {
+        const allowed = opts.assumedFields?.[t];
+        if (!allowed || Array.isArray(reply)) continue;
+        const extra = Object.keys(reply).filter((k) => !allowed.includes(k));
+        if (extra.length) throw new Error(`the ${t} reply uses fields not in the shared assumed list (${extra.join(", ")}); its fields are ${allowed.join(", ")}`);
+      }
       const stripped: string[] = [];
       const calls: ExpectedCall[] = (r.expect?.calls ?? []).map((c) => ({ tool: String(c.tool), args: cleanExpectedArgs(parseObj(c.args_json, `args of ${c.tool}`), stripped), ...(Number.isInteger(c.count) && c.count >= 0 ? { count: c.count } : {}) }));
       const factoryExpected = calls.filter((c) => FACTORY_TOOLS.has(c.tool)).map((c) => c.tool);
@@ -346,6 +353,8 @@ and what the app must do. Be exact: use the decision's numbers; compute expected
 - Never put an idempotency key, a request id or free text (reasons, subjects, message bodies) in args_json: only ids,
   amounts, statuses and channel names. Never expect the factory tools (view, ask_person, practice_reset,
   mark_build_complete, report_change_live): the app cannot call them.
+- Fake replies (world_json): for a tool with a real sample in world_samples.replies, use its real field names; for a
+  tool listed in world_samples.assumed_fields, use exactly those field names (no others).
 - Use only the delivery kinds, payload fields and webhook types in world_samples.delivery_contract. A customer request
   arrives as the request kind it names, with only its payload fields (the rest comes from the services); a scheduled
   job (schedule.<name>) never carries a customer request.
@@ -367,6 +376,8 @@ export interface ExamineOptions {
   existing?: Check[];
   /** The shared delivery contract: steps outside it are dropped by code. */
   contract?: DeliveryContract;
+  /** Assumed reply fields (DEFAULT) for tools with no real sample: fixtures must use these names. */
+  assumedFields?: Record<string, string[]>;
 }
 
 export interface Examined {
@@ -384,7 +395,8 @@ export interface Examined {
 
 export interface Revision {
   id: string;
-  action: "fixed" | "dropped";
+  /** kept: left as it was (a drop over the limit, a decision's last check, or no answer): a gap in CLAIMS.md. */
+  action: "fixed" | "dropped" | "kept";
   reason: string;
   /** The failure that made the check suspect (for people; never sent to the builder). */
   failure: string;
@@ -420,7 +432,7 @@ export async function examine(o: ExamineOptions, mold: Mold, worldTools: Array<{
       return;
     }
     models.add(r.model);
-    const p = parseChecks(r.value.checks, mold, tools, r.model, nextId(), { contract: o.contract });
+    const p = parseChecks(r.value.checks, mold, tools, r.model, nextId(), { contract: o.contract, assumedFields: o.assumedFields });
     all.push(...p.checks);
     dropped.push(...p.dropped);
   }
@@ -588,25 +600,35 @@ export async function reexamineSuspects(o: ExamineOptions, mold: Mold, worldTool
   const tools = worldTools.map((t) => t.name);
   let checks = [...ex.checks];
   const revisions: Revision[] = [...(ex.revisions ?? [])];
+  const answer = (c: Check) => (r.ok ? r.value.revisions.find((x) => x.id === c.id) : undefined);
+  const record = (c: Check, action: Revision["action"], reason: string) => revisions.push({ id: c.id, action, reason: reason.slice(0, 300), failure: suspects.get(c.id)!.slice(0, 500), ledger: stageId });
+
+  // Fixes first, freely: a fixed check still passes every code rule, or it is not taken.
+  const toDrop: Array<{ c: Check; reason: string }> = [];
   for (const c of sus) {
-    const rev = r.ok ? r.value.revisions.find((x) => x.id === c.id) : undefined;
-    const failure = suspects.get(c.id)!.slice(0, 500);
+    const rev = answer(c);
     if (rev?.action === "fix") {
-      const parsed = parseChecks([rev.check], mold, tools, `${r.ok ? r.model : "?"} (revised)`, 1, { contract: o.contract });
+      const parsed = parseChecks([rev.check], mold, tools, `${r.ok ? r.model : "?"} (revised)`, 1, { contract: o.contract, assumedFields: o.assumedFields });
       const fixed = parsed.checks[0];
       if (fixed) {
         checks = checks.map((x) => (x.id === c.id ? { ...fixed, id: c.id, revised: rev.reason.slice(0, 300) } : x));
-        revisions.push({ id: c.id, action: "fixed", reason: rev.reason.slice(0, 300), failure, ledger: stageId });
-        continue;
-      }
-      revisions.push({ id: c.id, action: "dropped", reason: `the revised check broke a code rule: ${parsed.dropped[0]?.why ?? "unknown"}`, failure, ledger: stageId });
-    } else if (rev?.action === "drop") {
-      revisions.push({ id: c.id, action: "dropped", reason: rev.reason.slice(0, 300), failure, ledger: stageId });
-    } else {
-      // No answer for this check: it stays as it was (never silently dropped).
-      continue;
+        record(c, "fixed", rev.reason);
+      } else toDrop.push({ c, reason: `the revised check broke a code rule: ${parsed.dropped[0]?.why ?? "unknown"}` });
+    } else if (rev?.action === "drop") toDrop.push({ c, reason: rev.reason });
+    else record(c, "kept", "the examiner gave no revision for it");
+  }
+  // Drops: at most half of the suspects, and never a decision's last check.
+  const maxDrops = Math.floor(sus.length / 2);
+  let drops = 0;
+  for (const { c, reason } of toDrop) {
+    const orphaned = c.rules.filter((rule) => !checks.some((x) => x.id !== c.id && x.rules.includes(rule)));
+    if (orphaned.length) record(c, "kept", `not dropped: it is the last check of ${orphaned.join(", ")} (the examiner said: ${reason})`);
+    else if (drops >= maxDrops) record(c, "kept", `not dropped: at most ${maxDrops} of ${sus.length} suspects may be dropped (the examiner said: ${reason})`);
+    else {
+      checks = checks.filter((x) => x.id !== c.id);
+      drops++;
+      record(c, "dropped", reason);
     }
-    checks = checks.filter((x) => x.id !== c.id);
   }
   const cov = coverage(mold, checks);
   const calls = o.ledger.read(productId, "model-calls").filter((c) => c.ref === stageId);
@@ -615,4 +637,39 @@ export async function reexamineSuspects(o: ExamineOptions, mold: Mold, worldTool
   o.ledger.stage({ run_id: o.runId, product_id: productId, stage: "re-examine", harness: "harness", model: r.ok ? r.model : "none", tokens_in: sum("tokens_in"), tokens_out: sum("tokens_out"), cost_usd: sum("cost_usd"), cost_kind: calls.some((c) => c.cost_kind === "billed") ? "billed" : "free", ms: Date.now() - t0, outcome: r.ok ? "ok" : "no_model", version: null, note: `${sus.length} suspect check(s): ${mine.map((x) => `${x.id} ${x.action}`).join(", ") || "none revised"}` }, stageId);
   o.logger.event("checks_reexamined", { product_id: productId, suspects: [...suspects.keys()], revisions: mine.map((x) => ({ id: x.id, action: x.action })) });
   return { ...ex, checks, coverage: cov.map, uncovered: cov.uncovered, boundary_gaps: boundaryGaps(mold, checks), revisions };
+}
+
+// CLAIMS.md: unfixed suspect checks are gaps (fix 2) -------------------------------------------
+
+const GAPS_START = "<!-- check-gaps:start (written by the harness from the re-examination records; do not edit by hand) -->";
+const GAPS_END = "<!-- check-gaps:end -->";
+
+/**
+ * Keeps a block of CLAIMS.md listing every suspect check left unfixed (action `kept`), one line per
+ * product, mold version and check. Lines for the same product and mold are replaced, others kept.
+ */
+export function writeCheckGaps(claimsPath: string, productId: string, moldVersion: number, revisions: Revision[]): void {
+  const kept = revisions.filter((r) => r.action === "kept");
+  const text = existsSync(claimsPath) ? readFileSync(claimsPath, "utf8") : "# Claims\n\n## Known gaps\n";
+  const tag = `[${productId} mold v${moldVersion}]`;
+  let block: string[] = [];
+  let before = text;
+  let after = "";
+  const i = text.indexOf(GAPS_START);
+  const j = text.indexOf(GAPS_END);
+  if (i >= 0 && j > i) {
+    before = text.slice(0, i);
+    after = text.slice(j + GAPS_END.length);
+    block = text.slice(i + GAPS_START.length, j).split("\n").filter((l) => l.startsWith("- ") && !l.includes(tag));
+  } else {
+    const k = text.indexOf("## Known gaps");
+    if (k >= 0) {
+      const nl = text.indexOf("\n", k);
+      before = text.slice(0, nl + 1) + "\n";
+      after = "\n" + text.slice(nl + 1);
+    } else before = text + "\n## Known gaps\n\n";
+  }
+  for (const r of kept) block.push(`- ${tag} **Suspect check ${r.id} left unfixed** (it failed the same way on every build): ${r.reason.replace(/\n/g, " ")}. Failure: ${r.failure.replace(/\n/g, " ").slice(0, 200)}. Ledger ${r.ledger}.`);
+  if (block.length === 0 && i < 0) return;
+  writeFileSync(claimsPath, `${before}${GAPS_START}\n${block.join("\n")}${block.length ? "\n" : ""}${GAPS_END}${after}`);
 }

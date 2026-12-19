@@ -40,7 +40,7 @@ import { runKey } from "./run-scope.js";
 import type { VersionManager } from "./runtime/versions.js";
 import type { ReaderModel } from "./ticket-reader.js";
 import { createWorldClient, WorldError, type WorldConnection } from "./world-client.js";
-import { collectWorldSamples, samplesFile } from "./world-samples.js";
+import { assumeReplyFields, collectWorldSamples, samplesFile } from "./world-samples.js";
 import { join } from "node:path";
 import { rememberWorldTools } from "./world-tools.js";
 import { retryRead } from "./setup-retry.js";
@@ -56,6 +56,7 @@ export interface ProductContext {
   worldTools: Array<{ name: string; inputSchema?: Record<string, unknown> }>;
   samples: string;
   contract?: DeliveryContract;
+  assumedFields?: Record<string, string[]>;
 }
 
 export interface FactoryJobOptions {
@@ -71,6 +72,8 @@ export interface FactoryJobOptions {
   holdoutDir: string;
   recordsPath: string;
   gatesDir?: string;
+  /** CLAIMS.md: suspect checks left unfixed are written there as gaps. */
+  claimsPath?: string;
   retryPausesMs?: number[];
   /** Change orders that arrive before the first build is done wait this long for it. DEFAULT 30 min. */
   changeWaitMs?: number;
@@ -135,6 +138,10 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
       // file, which is then serialised ONCE: the examiner and the builder get the same text.
       const contract = contractFrom(briefText(view), disc.mold);
       samples.delivery_contract = contract;
+      // Tools with no real sample get ONE shared list of assumed reply fields (DEFAULT).
+      const noData = tools.filter((t) => samples.no_data?.includes(t.name));
+      if (noData.length) samples.assumed_fields = await assumeReplyFields({ models: o.models.analyse, ledger, runId: order.run_id, productId, tools: noData, decisions: disc.mold.decisions });
+      const assumedFields = samples.assumed_fields?.tools;
       const samplesJson = samplesFile(samples);
       logger.event("delivery_contract", { ...ids, source: contract.source, deliveries: contract.deliveries.map((k) => k.kind), webhooks: contract.webhooks.map((w) => w.type) });
 
@@ -144,8 +151,8 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
       const home = await setUpProductHome(o.repos, disc.mold, { repoPrefix: practice ? "rehearsal-check" : undefined, discoveryLedgerId: disc.stageId });
       setState("building", { stage: "examine, build, gate" });
       const first = await buildFirstRelease(
-        { repos: o.repos, manager: o.manager, ledger, logger, recordsPath: o.recordsPath, gatesDir: o.gatesDir, examinerModels: o.models.examiner, productModels: o.models.product, analyseModels: o.models.analyse, builder: o.builder },
-        { home, mold: disc.mold, runId: order.run_id, productKey, worldTools: tools, holdoutDir: o.holdoutDir, clock, samples: samplesJson, contract, implementTimeoutMs: o.implementTimeoutMs },
+        { repos: o.repos, manager: o.manager, ledger, logger, recordsPath: o.recordsPath, gatesDir: o.gatesDir, claimsPath: o.claimsPath, examinerModels: o.models.examiner, productModels: o.models.product, analyseModels: o.models.analyse, builder: o.builder },
+        { home, mold: disc.mold, runId: order.run_id, productKey, worldTools: tools, holdoutDir: o.holdoutDir, clock, samples: samplesJson, contract, assumedFields, implementTimeoutMs: o.implementTimeoutMs },
       );
       memory.put(CONTEXT, productKey, {
         home,
@@ -156,6 +163,7 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
         worldTools: tools,
         samples: samplesJson,
         contract,
+        assumedFields,
       } satisfies ProductContext);
 
       // mark_build_complete with the repository and the commit (relay: no webhook_url, no endpoints).
@@ -176,7 +184,8 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
 
       // The build phase as a whole, against what expires_at allowed.
       const window = order.expires_at ? Date.parse(order.expires_at) - t0 : NaN;
-      const stages = ledger.read(productId, "stages");
+      // This run's stages only: the same product id can be built in more than one run.
+      const stages = ledger.read(productId, "stages").filter((x) => x.run_id === order.run_id);
       const ms = (name: string) => stages.filter((x) => x.stage === name).reduce((a, x) => a + (Number(x.ms) || 0), 0);
       ledger.stage({
         run_id: order.run_id,
@@ -226,6 +235,7 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
           logger,
           recordsPath: o.recordsPath,
           gatesDir: o.gatesDir,
+          claimsPath: o.claimsPath,
           changeModels: o.models.change,
           examinerModels: o.models.examiner,
           productModels: o.models.product,
@@ -247,6 +257,7 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
           receivedAt: Date.parse(order.received_at) || now(),
           samples: ctx.samples,
           contract: ctx.contract,
+          assumedFields: ctx.assumedFields,
           implementTimeoutMs: o.implementTimeoutMs,
         },
       );

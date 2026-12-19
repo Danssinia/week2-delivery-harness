@@ -10,7 +10,7 @@
  * outside the product repository, so nothing of the harness is added to it.
  */
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -61,13 +61,17 @@ export async function typecheckProduct(repoDir: string, evalDir: string): Promis
   }
 }
 
-export async function evaluateProduct(o: { repoDir: string; evalDir: string; mold: Mold; startTimeoutMs?: number }): Promise<EvalResult> {
+export async function evaluateProduct(o: { repoDir: string; evalDir: string; mold: Mold; startTimeoutMs?: number; requireFieldsHelper?: boolean }): Promise<EvalResult> {
   const t0 = Date.now();
   const problems: string[] = [];
   const modulePath = join(o.repoDir, "src", "product.ts");
   if (!existsSync(modulePath)) return { ok: false, problems: ["src/product.ts does not exist"], kinds: [], ms: Date.now() - t0 };
 
   problems.push(...(await typecheckProduct(o.repoDir, o.evalDir)));
+  if (o.requireFieldsHelper) {
+    const src = readdirSync(join(o.repoDir, "src")).filter((f) => f.endsWith(".ts")).map((f) => readFileSync(join(o.repoDir, "src", f), "utf8")).join("\n");
+    if (!/from\s+["']\.\.\/harness\/fields(\.js)?["']/.test(src)) problems.push("service replies must be read with readField/readCents from harness/fields.ts (assumed reply fields are in use): src/ does not import it");
+  }
 
   // Load it in a real version process, with a harness that refuses every outside call.
   const { logger, events } = memoryLogger();

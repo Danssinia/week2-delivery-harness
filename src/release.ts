@@ -17,7 +17,7 @@
 import { join } from "node:path";
 import type { BuilderRunner } from "./builder.js";
 import type { Clock } from "./build-job.js";
-import { examine, reexamineSuspects, renderCoverage, sameFailureEveryTime, saveHoldouts, type Examined, type ExamineOptions } from "./checks.js";
+import { examine, reexamineSuspects, renderCoverage, sameFailureEveryTime, saveHoldouts, writeCheckGaps, type Examined, type ExamineOptions } from "./checks.js";
 import type { DeliveryContract } from "./delivery-contract.js";
 import { runGate, type GateRecord } from "./gate.js";
 import type { Ledger } from "./ledger.js";
@@ -41,6 +41,8 @@ export interface ReleaseDeps {
   recordsPath: string;
   /** Where gate records go. DEFAULT gates/ (committed in the harness repository). */
   gatesDir?: string;
+  /** CLAIMS.md: re-examined suspect checks left unfixed are written there as gaps. */
+  claimsPath?: string;
 }
 
 export async function releaseVersion(
@@ -202,6 +204,8 @@ export interface FirstReleaseInput {
   samples?: string;
   /** The shared delivery contract (also inside `samples`): checks outside it are dropped by code. */
   contract?: DeliveryContract;
+  /** Assumed reply fields (DEFAULT) for tools with no real sample (also inside `samples`). */
+  assumedFields?: Record<string, string[]>;
 }
 
 export interface FirstReleaseOutcome {
@@ -219,7 +223,7 @@ export async function buildFirstRelease(
 ): Promise<FirstReleaseOutcome> {
   const version = "1.0.0";
   const productId = i.mold.product_id;
-  const examineOpts = { models: d.examinerModels, ledger: d.ledger, logger: d.logger, runId: i.runId, samples: i.samples, contract: i.contract };
+  const examineOpts = { models: d.examinerModels, ledger: d.ledger, logger: d.logger, runId: i.runId, samples: i.samples, contract: i.contract, assumedFields: i.assumedFields };
   let examined = await examine(examineOpts, i.mold, i.worldTools);
   saveHoldouts(i.holdoutDir, productId, i.mold.mold_version, examined);
   await publishChecks(d.repos, i.home, i.mold, examined).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
@@ -231,6 +235,7 @@ export async function buildFirstRelease(
     worldTools: i.worldTools,
     onRevised: async (next) => {
       saveHoldouts(i.holdoutDir, productId, i.mold.mold_version, next);
+      if (d.claimsPath) writeCheckGaps(d.claimsPath, productId, i.mold.mold_version, next.revisions ?? []);
       await publishChecks(d.repos, i.home, i.mold, next).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
     },
   });
@@ -249,7 +254,7 @@ export async function buildFirstRelease(
         return { pass: record.pass, feedback, ref: record.id };
       },
     },
-    { home: i.home, mold: i.mold, runId: i.runId, version, worldTools: i.worldTools, clock: i.clock, maxRetries: i.maxRetries, implementTimeoutMs: i.implementTimeoutMs, samplesJson: i.samples },
+    { home: i.home, mold: i.mold, runId: i.runId, version, worldTools: i.worldTools, clock: i.clock, maxRetries: i.maxRetries, implementTimeoutMs: i.implementTimeoutMs, samplesJson: i.samples, requireFieldsHelper: Boolean(i.assumedFields && Object.keys(i.assumedFields).length) },
   );
 
   if (out.ok && out.sha) {

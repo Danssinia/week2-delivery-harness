@@ -91,6 +91,7 @@ async function main() {
     holdoutDir,
     recordsPath: "releases/records.jsonl",
     gatesDir: "gates",
+    claimsPath: "CLAIMS.md",
   });
   orders = createOrderFlow({ memory, logger, buildJob: job, connect: connectWorld });
 

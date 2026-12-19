@@ -326,3 +326,48 @@ describe("rehearsal: a network drop during setup", { timeout: 300_000 }, () => {
     }
   });
 });
+
+describe("rehearsal: the same product id in two runs", { timeout: 300_000 }, () => {
+  it("the build-phase note counts only this run's stages", async () => {
+    const world = fakeWorld();
+    const gh = setupRepos();
+    const memory = openMemory(":memory:");
+    const { logger } = memoryLogger();
+    const ledger = createLedger(tmp("ledger-"));
+    const guard = createModelGuard({ memory, budgetUsd: 1 });
+    const fm = fakeModels();
+    const r = (purpose: string) => [routed(fm.model, { purpose, ledger, guard })];
+    const builder = async (req: BuilderRequest): Promise<BuilderResult> => {
+      mkdirSync(join(req.cwd, "src"), { recursive: true });
+      writeFileSync(join(req.cwd, "src", "product.ts"), PRODUCT);
+      writeFileSync(join(req.cwd, "src", "policy.ts"), POLICY(100));
+      return { ok: true, subtype: "success", text: "", cost_usd: 0, tokens_in: 1, tokens_out: 1, duration_ms: 1, num_turns: 1, session_id: null, model: "claude-sonnet-5-5" };
+    };
+    let orders: OrderFlow | undefined;
+    const ops = createHarnessOps({ memory, logger, guard, models: r("product_read"), client: (runId, productId) => orders?.appClient(productId, runId ?? undefined) });
+    const manager = createVersionManager({ ops, logger, memory });
+    const job = createFactoryJob({
+      memory, logger, ledger, connect: world.connect, repos: gh.repos, manager, builder,
+      models: { discovery: r("discovery"), examiner: r("examine"), analyse: r("analyse"), product: r("product_read"), change: r("change") },
+      conversationsDir: tmp("conv-"), holdoutDir: tmp("hold-"), recordsPath: join(tmp("rel-"), "records.jsonl"), gatesDir: tmp("gates-"),
+    });
+    orders = createOrderFlow({ memory, logger, buildJob: job, connect: world.connect });
+    const worldArg = { mcp_url: "https://world.fake/mcp", factory_token: FACTORY, app_token: APP, expires_at: new Date(Date.now() + 2 * 3600_000).toISOString() };
+    try {
+      for (const run of ["run-a-0000-0000-0000-00000000000a", "run-b-0000-0000-0000-00000000000b"]) {
+        await orders.tools.submit_order({ order_id: "same-order", run_id: run, kind: "new_product", client_name: "Test Pantry", request_text: "Refunds.", virtual_now: "2026-12-18T08:00:00Z", world: worldArg }, { runId: run });
+        await orders.idle();
+      }
+      const stages = ledger.read("same-order", "stages");
+      for (const run of ["run-a-0000-0000-0000-00000000000a", "run-b-0000-0000-0000-00000000000b"]) {
+        const mine = stages.filter((s) => s.run_id === run);
+        const disc = mine.filter((s) => s.stage === "discovery").reduce((a, s) => a + Number(s.ms), 0);
+        const note = String(mine.find((s) => s.stage === "build-phase")!.note);
+        expect(note).toContain(`discovery ${disc} ms`);
+      }
+      expect(stages.filter((s) => s.stage === "discovery")).toHaveLength(2);
+    } finally {
+      await manager.stopAll();
+    }
+  });
+});

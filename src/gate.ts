@@ -30,6 +30,27 @@ import type { ModelRequest, ReaderModel } from "./ticket-reader.js";
 import type { CallOptions, WorldClient } from "./world-client.js";
 
 export const MONEY_REPEATS = 3;
+/**
+ * DEFAULT: check runs at once against one version process, and planted-bug copies at once. Kept low:
+ * the product's model reads go to free tiers (NVIDIA: ~40 requests a minute), and a rate-limited read
+ * would fail correct code. HARNESS_GATE_CONCURRENCY overrides the first.
+ */
+export const GATE_CONCURRENCY = Math.max(1, Number(process.env.HARNESS_GATE_CONCURRENCY) || 4);
+export const MUTANT_CONCURRENCY = 2;
+
+/** Runs `fn` over `items`, at most `limit` at a time; results keep the input order. */
+export async function pool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
 
 export interface RecordedCall {
   tool: string;
@@ -234,6 +255,8 @@ export interface GateOptions {
   /** Run planted bugs. DEFAULT true. */
   plantBugs?: boolean;
   maxBugs?: number;
+  /** Check runs at once (DEFAULT GATE_CONCURRENCY). */
+  concurrency?: number;
 }
 
 /** Runs every check (money ×3, plus the derived ones) against the version at `worktree`. */
@@ -250,19 +273,22 @@ export async function runGate(
   const base = input.fallback ? input.checks.map((c) => ({ ...c, money: true, expect: { status: [], calls: [], forbidden_tools: [], no_money: true } })) : input.checks;
   const all = [...base, ...derivedChecks(base)];
 
-  const results: RunResult[] = [];
+  // Every run has its own run id (own fake world, kill flag and exactly-once memory), so runs can go
+  // side by side on one version process without touching each other.
+  const jobs = all.flatMap((c) => {
+    const runs = c.money && c.author !== "derived:repeat" && c.author !== "derived:killed" ? MONEY_REPEATS : 1;
+    return Array.from({ length: runs }, (_, k) => ({ c, r: k + 1 }));
+  });
+  let results: RunResult[] = [];
   const bench = await openBench(join(input.worktree, input.module ?? join("src", "product.ts")), models, quiet, input.version, input.productId);
   try {
-    for (const c of all) {
-      const runs = c.money && c.author !== "derived:repeat" && c.author !== "derived:killed" ? MONEY_REPEATS : 1;
-      for (let r = 1; r <= runs; r++) results.push(await runOnce(bench, c, r, gateId));
-    }
+    results = await pool(jobs, o.concurrency ?? GATE_CONCURRENCY, ({ c, r }) => runOnce(bench, c, r, gateId));
   } finally {
     await bench.manager.stopAll();
   }
   const pass = results.every((r) => r.pass);
 
-  const bugs = o.plantBugs === false || input.fallback ? [] : await plantBugs(input.worktree, all, models, o.maxBugs ?? 5, gateId, input.productId);
+  const bugs = o.plantBugs === false || input.fallback ? [] : await plantBugs(input.worktree, all, models, o.maxBugs ?? 5, gateId, input.productId, o.concurrency ?? GATE_CONCURRENCY);
 
   const record: GateRecord = {
     id: gateId,
@@ -348,14 +374,17 @@ export const MUTATIONS: Mutation[] = [
   { id: "B7", change: "first `===` becomes `!==` (a condition inverted)", apply: (s) => nth(s, /===/, () => "!==") },
 ];
 
-async function plantBugs(worktree: string, checks: Check[], models: ReaderModel[], max: number, gateId: string, productId: string): Promise<GateRecord["planted_bugs"]> {
-  const out: GateRecord["planted_bugs"] = [];
+async function plantBugs(worktree: string, checks: Check[], models: ReaderModel[], max: number, gateId: string, productId: string, concurrency: number): Promise<GateRecord["planted_bugs"]> {
   const srcFile = join(worktree, "src", "product.ts");
   const original = readFileSync(srcFile, "utf8");
+  // Pick the mutants first (same order and cap as before), then run them side by side.
+  const picked: Array<{ m: Mutation; mutated: string }> = [];
   for (const m of MUTATIONS) {
-    if (out.length >= max) break;
+    if (picked.length >= max) break;
     const mutated = m.apply(original);
-    if (mutated === null || mutated === original) continue;
+    if (mutated !== null && mutated !== original) picked.push({ m, mutated });
+  }
+  return pool(picked, MUTANT_CONCURRENCY, async ({ m, mutated }) => {
     const copy = mkdtempSync(join(tmpdir(), "mutant-"));
     try {
       for (const d of readdirSync(worktree)) if (d !== ".git") cpSync(join(worktree, d), join(copy, d), { recursive: true });
@@ -364,20 +393,16 @@ async function plantBugs(worktree: string, checks: Check[], models: ReaderModel[
       try {
         bench = await openBench(join(copy, "src", "product.ts"), models, memoryLogger().logger, `mutant-${m.id}`, productId);
       } catch {
-        out.push({ id: m.id, change: m.change, caught_by: [], valid: false });
-        continue;
+        return { id: m.id, change: m.change, caught_by: [], valid: false };
       }
-      const caught = new Set<string>();
       try {
-        for (const c of checks) if (!(await runOnce(bench, c, 1, `${gateId}:${m.id}`)).pass) caught.add(c.id);
+        const rs = await pool(checks, concurrency, (c) => runOnce(bench, c, 1, `${gateId}:${m.id}`));
+        return { id: m.id, change: m.change, caught_by: rs.filter((x) => !x.pass).map((x) => x.check), valid: true };
       } finally {
         await bench.manager.stopAll();
       }
-      out.push({ id: m.id, change: m.change, caught_by: [...caught], valid: true });
     } finally {
       rmSync(copy, { recursive: true, force: true });
     }
-  }
-  return out;
+  });
 }
-

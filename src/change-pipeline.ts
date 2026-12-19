@@ -25,7 +25,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { BuilderRunner } from "./builder.js";
-import { examine, saveHoldouts, type Check, type Examined } from "./checks.js";
+import { examine, saveHoldouts, writeCheckGaps, type Check, type Examined } from "./checks.js";
 import type { DeliveryContract } from "./delivery-contract.js";
 import { evaluateProduct } from "./evaluate.js";
 import { runGate, type GateRecord } from "./gate.js";
@@ -186,6 +186,8 @@ export interface ChangeInput {
   samples?: string;
   /** The shared delivery contract from v1. */
   contract?: DeliveryContract;
+  /** Assumed reply fields from v1 (DEFAULT). */
+  assumedFields?: Record<string, string[]>;
 }
 
 export interface ChangeOutcome {
@@ -240,7 +242,7 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
 
   // 2. checks: keep v1's for decisions that did not change; new ones for the changed and new.
   const kept = i.checks.filter((c) => c.rules.every((x) => !touched.includes(x) && !applied.removed.includes(x)) && !c.author.startsWith("derived"));
-  const examineOpts = { models: d.examinerModels, ledger: d.ledger, logger: d.logger, runId: i.runId, samples: i.samples, contract: i.contract };
+  const examineOpts = { models: d.examinerModels, ledger: d.ledger, logger: d.logger, runId: i.runId, samples: i.samples, contract: i.contract, assumedFields: i.assumedFields };
   let examined: Examined = await examine({ ...examineOpts, only: touched, existing: kept }, v2, i.worldTools);
   saveHoldouts(i.holdoutDir, productId, v2.mold_version, examined);
   await publishChecks(d.repos, i.home, v2, examined).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
@@ -252,6 +254,7 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
     worldTools: i.worldTools,
     onRevised: async (next) => {
       saveHoldouts(i.holdoutDir, productId, v2.mold_version, next);
+      if (d.claimsPath) writeCheckGaps(d.claimsPath, productId, v2.mold_version, next.revisions ?? []);
       await publishChecks(d.repos, i.home, v2, next).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
     },
   });
@@ -306,6 +309,7 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
         maxRetries: i.maxRetries,
         implementTimeoutMs: i.implementTimeoutMs,
         samplesJson: i.samples,
+        requireFieldsHelper: Boolean(i.assumedFields && Object.keys(i.assumedFields).length),
         extraInstructions: `This is change order ${i.changeOrderId}. Change only what it needs; keep every other decision working.\nThe change order: "${i.changeText}"\nChanged decisions: ${applied.changed.join(", ") || "none"}. New: ${applied.added.join(", ") || "none"}. Removed: ${applied.removed.join(", ") || "none"}.`,
       },
     );

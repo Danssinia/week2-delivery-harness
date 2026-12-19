@@ -58,7 +58,7 @@ export interface StageLoopDeps {
   /** Routed models for analyse (purpose comes from the call context). */
   models: ReaderModel[];
   builder: BuilderRunner;
-  evaluate?: (o: { repoDir: string; evalDir: string; mold: Mold }) => Promise<EvalResult>;
+  evaluate?: (o: { repoDir: string; evalDir: string; mold: Mold; requireFieldsHelper?: boolean }) => Promise<EvalResult>;
   gate?: (o: { sha: string; repoDir: string; attempt: number }) => Promise<GateVerdict>;
   now?: () => number;
 }
@@ -77,6 +77,8 @@ export interface StageLoopInput {
   extraInstructions?: string;
   /** harness/world-samples.json, written as is (the examiner gets the same text). */
   samplesJson?: string;
+  /** Evaluate refuses a build that does not read replies through harness/fields.ts (assumed fields in use). */
+  requireFieldsHelper?: boolean;
 }
 
 export interface BuildOutcome {
@@ -100,6 +102,9 @@ You may add helper files under \`src/\`. Do not edit anything under \`harness/\`
 - Everything outside your code goes through \`ctx\`: \`ctx.world(tool, args, key)\` for services, \`ctx.money(tool, args, key)\`
   for anything that moves money, \`ctx.read({system, user, schema})\` to have a model read free text, \`ctx.state\` to remember
   things between deliveries and webhooks. Never import network, file or process modules.
+- Read EVERY field of a service reply with \`readField\` / \`readCents\` from \`harness/fields.ts\`
+  (\`import { readCents, readField } from "../harness/fields.js"\`), passing ctx so the match is logged. Use the names in
+  \`harness/world-samples.json\`: a real sample's names, or \`assumed_fields\` (DEFAULT) for tools with no sample.
 - Tool names and argument names: \`harness/world-tools.json\`. Real replies from the client's practice services and their
   policy pages: \`harness/world-samples.json\` (when present): use their field names. Still read replies tolerantly.
 - Dates: use \`delivery.virtual_now\`, never the machine clock. Money: whole cents, never floats for sums.
@@ -184,6 +189,7 @@ export async function runStageLoop(deps: StageLoopDeps, input: StageLoopInput): 
     home.repo,
     {
       "harness/product-api.ts": apiSource,
+      "harness/fields.ts": readFileSync(join(ROOT, "src", "runtime", "fields.ts"), "utf8"),
       "harness/world-tools.json": JSON.stringify(input.worldTools, null, 2) + "\n",
       "harness/BUILDER.md": BUILDER_RULES,
       "harness/analysis.json": JSON.stringify(analysis, null, 2) + "\n",
@@ -216,7 +222,7 @@ export async function runStageLoop(deps: StageLoopDeps, input: StageLoopInput): 
 
     // evaluate
     const eId = ledger.reserveStage(productId);
-    const ev = await evaluate({ repoDir: home.repo.dir, evalDir, mold });
+    const ev = await evaluate({ repoDir: home.repo.dir, evalDir, mold, requireFieldsHelper: input.requireFieldsHelper });
     ledger.stage({ ...base, stage: "evaluate", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: ev.ms, outcome: ev.ok ? "ok" : "failed", commit: committed.sha || null, attempt, note: ev.ok ? `kinds: ${ev.kinds.join(", ")}` : ev.problems.slice(0, 3).join(" | ").slice(0, 400) }, eId);
     stageIds.push(eId);
     if (!ev.ok) {
