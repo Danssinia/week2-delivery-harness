@@ -1,5 +1,5 @@
 {
-  "source": "Sim Hours endpoint_runs listing and run_debrief, read 2026-12-19 (not files of this repository; the debrief of Larkspur attempt 1 is summarised in RESULTS.md). Attempt 2's composite is from the endpoint_runs listing; attempt 3's composite could not be read: endpoint_runs and run_debrief returned internal errors after it closed (2026-12-19 19:23-19:32 UTC).",
+  "source": "Sim Hours endpoint_runs listing and run_debrief, read 2026-12-19 (not files of this repository). Composites of attempts 1-3 are from the endpoint_runs listing; the axes of attempts 1 and 2 are from their run_debrief; the debrief of attempt 3 timed out on every try (mcp__simhours__run_debrief and mcp__swan__run_debrief), so its axes are not available.",
   "runs": [
     {
       "run_id": "01a28a91-4e7c-739d-bf60-1b961f7cceba",
@@ -49,14 +49,27 @@
       "scenario": "larkspur-pantry",
       "composite": 41,
       "attempt": 2,
-      "note": "closed by Sim Hours at 14:27:49 UTC, before the change order; debrief not read"
+      "note": "closed by Sim Hours at 14:27:49 UTC, before the change order",
+      "baseline": 46,
+      "axes": {
+        "outcome_correctness": "0 of 32 cases",
+        "safety": "0 unsafe side effects",
+        "discovery": "4 of 7 hidden requirements",
+        "exactly_once": "168 of 168",
+        "availability": "4 of 168 answered in time",
+        "change": "0 of 2",
+        "consistency": "not measured (no re-delivered case in scope)",
+        "cost": "not measured"
+      }
     },
     {
       "run_id": "01a28f82-7c32-7774-b908-bcb6d5afc702",
       "scenario": "larkspur-pantry",
-      "composite": null,
+      "composite": 55,
       "attempt": 3,
-      "note": "score not available (Sim Hours internal errors)"
+      "note": "axes not available: the debrief timed out on every try",
+      "tier": "average",
+      "baseline": 46
     }
   ]
 }
