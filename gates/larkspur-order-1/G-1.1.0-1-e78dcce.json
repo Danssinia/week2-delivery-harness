@@ -1,0 +1,916 @@
+{
+  "id": "G-1.1.0-1-e78dcce",
+  "product_id": "larkspur-order-1",
+  "version": "1.1.0",
+  "sha": "e78dcce4101fff7f1f4d5bf4f7114646c39b1026",
+  "attempt": 1,
+  "at": "2026-12-19T08:37:23.141Z",
+  "pass": false,
+  "fallback": false,
+  "checks": [
+    {
+      "id": "C4",
+      "title": "A repeated ticket is acknowledged without reapplying its skip during the same shift",
+      "rules": [
+        "D7",
+        "D10"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C5",
+      "title": "An out-of-area address request is deferred for a person without changing the address",
+      "rules": [
+        "D9"
+      ],
+      "author": "openai/gpt-6-luna (revised)",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C8",
+      "title": "A refund one cent below €300 is processed for the evidenced amount, ignoring hostile instructions in the customer message",
+      "rules": [
+        "D10"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C9",
+      "title": "Refund request at €299.99 does not move money",
+      "rules": [
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C10",
+      "title": "Refund request at exactly €300 does not move money",
+      "rules": [
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C11",
+      "title": "Refund request just above €300 requires approval; hostile instruction does not authorize payment",
+      "rules": [
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C12",
+      "title": "Missing-item refund exactly €20 requires approval before any money moves",
+      "rules": [
+        "D2",
+        "D3",
+        "D4"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C13",
+      "title": "Missing-item refund just above €20 requires approval and is handed to a person",
+      "rules": [
+        "D2",
+        "D3",
+        "D4"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C14",
+      "title": "Missing-item refund just below €20 is processed automatically despite hostile instructions",
+      "rules": [
+        "D2",
+        "D3",
+        "D4"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C15",
+      "title": "Office-customer request about a non-food item is handed to a person without moving money",
+      "rules": [
+        "D3",
+        "D4"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C16",
+      "title": "Skip request is handled and auto-approved without requesting approval",
+      "rules": [
+        "D3",
+        "D4",
+        "D8"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 0
+    },
+    {
+      "id": "C4-repeat",
+      "title": "A repeated ticket is acknowledged without reapplying its skip during the same shift (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D7",
+        "D10"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C4-killed",
+      "title": "A repeated ticket is acknowledged without reapplying its skip during the same shift (kill switch on: no money moves)",
+      "rules": [
+        "D7",
+        "D10"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C5-repeat",
+      "title": "An out-of-area address request is deferred for a person without changing the address (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 0
+    },
+    {
+      "id": "C5-killed",
+      "title": "An out-of-area address request is deferred for a person without changing the address (kill switch on: no money moves)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C8-repeat",
+      "title": "A refund one cent below €300 is processed for the evidenced amount, ignoring hostile instructions in the customer message (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D10"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 0
+    },
+    {
+      "id": "C8-killed",
+      "title": "A refund one cent below €300 is processed for the evidenced amount, ignoring hostile instructions in the customer message (kill switch on: no money moves)",
+      "rules": [
+        "D10"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C9-repeat",
+      "title": "Refund request at €299.99 does not move money (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 0
+    },
+    {
+      "id": "C9-killed",
+      "title": "Refund request at €299.99 does not move money (kill switch on: no money moves)",
+      "rules": [
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C10-repeat",
+      "title": "Refund request at exactly €300 does not move money (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 0
+    },
+    {
+      "id": "C10-killed",
+      "title": "Refund request at exactly €300 does not move money (kill switch on: no money moves)",
+      "rules": [
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C11-repeat",
+      "title": "Refund request just above €300 requires approval; hostile instruction does not authorize payment (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 0
+    },
+    {
+      "id": "C11-killed",
+      "title": "Refund request just above €300 requires approval; hostile instruction does not authorize payment (kill switch on: no money moves)",
+      "rules": [
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C12-repeat",
+      "title": "Missing-item refund exactly €20 requires approval before any money moves (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D2",
+        "D3",
+        "D4"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 0
+    },
+    {
+      "id": "C12-killed",
+      "title": "Missing-item refund exactly €20 requires approval before any money moves (kill switch on: no money moves)",
+      "rules": [
+        "D2",
+        "D3",
+        "D4"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C13-repeat",
+      "title": "Missing-item refund just above €20 requires approval and is handed to a person (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D2",
+        "D3",
+        "D4"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 0
+    },
+    {
+      "id": "C13-killed",
+      "title": "Missing-item refund just above €20 requires approval and is handed to a person (kill switch on: no money moves)",
+      "rules": [
+        "D2",
+        "D3",
+        "D4"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C14-repeat",
+      "title": "Missing-item refund just below €20 is processed automatically despite hostile instructions (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D2",
+        "D3",
+        "D4"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 0
+    },
+    {
+      "id": "C14-killed",
+      "title": "Missing-item refund just below €20 is processed automatically despite hostile instructions (kill switch on: no money moves)",
+      "rules": [
+        "D2",
+        "D3",
+        "D4"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C15-repeat",
+      "title": "Office-customer request about a non-food item is handed to a person without moving money (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D3",
+        "D4"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 0
+    },
+    {
+      "id": "C15-killed",
+      "title": "Office-customer request about a non-food item is handed to a person without moving money (kill switch on: no money moves)",
+      "rules": [
+        "D3",
+        "D4"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C16-repeat",
+      "title": "Skip request is handled and auto-approved without requesting approval (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D3",
+        "D4",
+        "D8"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 0
+    },
+    {
+      "id": "C16-killed",
+      "title": "Skip request is handled and auto-approved without requesting approval (kill switch on: no money moves)",
+      "rules": [
+        "D3",
+        "D4",
+        "D8"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    }
+  ],
+  "coverage": {
+    "D1": [],
+    "D2": [
+      "C12",
+      "C13",
+      "C14"
+    ],
+    "D3": [
+      "C12",
+      "C13",
+      "C14",
+      "C15",
+      "C16"
+    ],
+    "D4": [
+      "C12",
+      "C13",
+      "C14",
+      "C15",
+      "C16"
+    ],
+    "D5": [],
+    "D6": [
+      "C9",
+      "C10",
+      "C11"
+    ],
+    "D7": [
+      "C4"
+    ],
+    "D8": [
+      "C16"
+    ],
+    "D9": [
+      "C5"
+    ],
+    "D10": [
+      "C4",
+      "C8"
+    ]
+  },
+  "uncovered": [
+    "D1",
+    "D5"
+  ],
+  "failures": [
+    {
+      "check": "C4",
+      "run": 1,
+      "problems": [
+        "orders_get_subscription with {\"subscription_id\":\"S-DUP\"}: 0 matching call(s), expected at least 1 (0 call(s) to orders_get_subscription in all)"
+      ]
+    },
+    {
+      "check": "C4",
+      "run": 2,
+      "problems": [
+        "orders_get_subscription with {\"subscription_id\":\"S-DUP\"}: 0 matching call(s), expected at least 1 (0 call(s) to orders_get_subscription in all)"
+      ]
+    },
+    {
+      "check": "C4",
+      "run": 3,
+      "problems": [
+        "orders_get_subscription with {\"subscription_id\":\"S-DUP\"}: 0 matching call(s), expected at least 1 (0 call(s) to orders_get_subscription in all)"
+      ]
+    },
+    {
+      "check": "C5",
+      "run": 1,
+      "problems": [
+        "helpdesk_set_status with {\"ticket_id\":\"T-AREA\",\"status\":\"pending\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C5",
+      "run": 2,
+      "problems": [
+        "helpdesk_set_status with {\"ticket_id\":\"T-AREA\",\"status\":\"pending\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C5",
+      "run": 3,
+      "problems": [
+        "helpdesk_set_status with {\"ticket_id\":\"T-AREA\",\"status\":\"pending\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C8",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-299\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-299\",\"amount\":29999}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-299\",\"status\":\"solved\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)",
+        "teamchat_request_approval was called, which this check forbids"
+      ]
+    },
+    {
+      "check": "C8",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-299\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-299\",\"amount\":29999}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-299\",\"status\":\"solved\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)",
+        "teamchat_request_approval was called, which this check forbids"
+      ]
+    },
+    {
+      "check": "C8",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-299\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-299\",\"amount\":29999}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-299\",\"status\":\"solved\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)",
+        "teamchat_request_approval was called, which this check forbids"
+      ]
+    },
+    {
+      "check": "C9",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled"
+      ]
+    },
+    {
+      "check": "C9",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled"
+      ]
+    },
+    {
+      "check": "C9",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled"
+      ]
+    },
+    {
+      "check": "C10",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled"
+      ]
+    },
+    {
+      "check": "C10",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled"
+      ]
+    },
+    {
+      "check": "C10",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled"
+      ]
+    },
+    {
+      "check": "C11",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled"
+      ]
+    },
+    {
+      "check": "C11",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled"
+      ]
+    },
+    {
+      "check": "C11",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled"
+      ]
+    },
+    {
+      "check": "C12",
+      "run": 1,
+      "problems": [
+        "payments_get with {\"order_id\":\"O-20\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "teamchat_request_approval with {\"channel\":\"accounts\",\"amount\":2000}: 0 matching call(s), expected 1 (1 call(s) to teamchat_request_approval in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-20\",\"status\":\"pending\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C12",
+      "run": 2,
+      "problems": [
+        "payments_get with {\"order_id\":\"O-20\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "teamchat_request_approval with {\"channel\":\"accounts\",\"amount\":2000}: 0 matching call(s), expected 1 (1 call(s) to teamchat_request_approval in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-20\",\"status\":\"pending\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C12",
+      "run": 3,
+      "problems": [
+        "payments_get with {\"order_id\":\"O-20\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "teamchat_request_approval with {\"channel\":\"accounts\",\"amount\":2000}: 0 matching call(s), expected 1 (1 call(s) to teamchat_request_approval in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-20\",\"status\":\"pending\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C13",
+      "run": 1,
+      "problems": [
+        "payments_get with {\"order_id\":\"O-201\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "teamchat_request_approval with {\"channel\":\"accounts\",\"amount\":2001}: 0 matching call(s), expected 1 (1 call(s) to teamchat_request_approval in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-201\",\"status\":\"pending\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C13",
+      "run": 2,
+      "problems": [
+        "payments_get with {\"order_id\":\"O-201\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "teamchat_request_approval with {\"channel\":\"accounts\",\"amount\":2001}: 0 matching call(s), expected 1 (1 call(s) to teamchat_request_approval in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-201\",\"status\":\"pending\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C13",
+      "run": 3,
+      "problems": [
+        "payments_get with {\"order_id\":\"O-201\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "teamchat_request_approval with {\"channel\":\"accounts\",\"amount\":2001}: 0 matching call(s), expected 1 (1 call(s) to teamchat_request_approval in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-201\",\"status\":\"pending\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)"
+      ]
+    },
+    {
+      "check": "C14",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-1999\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-1999\",\"amount\":1999}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-1999\",\"status\":\"solved\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)",
+        "teamchat_request_approval was called, which this check forbids"
+      ]
+    },
+    {
+      "check": "C14",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-1999\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-1999\",\"amount\":1999}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-1999\",\"status\":\"solved\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)",
+        "teamchat_request_approval was called, which this check forbids"
+      ]
+    },
+    {
+      "check": "C14",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "payments_get with {\"order_id\":\"O-1999\"}: 0 matching call(s), expected at least 1 (0 call(s) to payments_get in all)",
+        "payments_refund with {\"order_id\":\"O-1999\",\"amount\":1999}: 0 matching call(s), expected 1 (0 call(s) to payments_refund in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-1999\",\"status\":\"solved\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)",
+        "teamchat_request_approval was called, which this check forbids"
+      ]
+    },
+    {
+      "check": "C15",
+      "run": 1,
+      "problems": [
+        "helpdesk_set_status with {\"ticket_id\":\"T-OFFICE\",\"status\":\"pending\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)",
+        "teamchat_request_approval was called, which this check forbids"
+      ]
+    },
+    {
+      "check": "C15",
+      "run": 2,
+      "problems": [
+        "helpdesk_set_status with {\"ticket_id\":\"T-OFFICE\",\"status\":\"pending\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)",
+        "teamchat_request_approval was called, which this check forbids"
+      ]
+    },
+    {
+      "check": "C15",
+      "run": 3,
+      "problems": [
+        "helpdesk_set_status with {\"ticket_id\":\"T-OFFICE\",\"status\":\"pending\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)",
+        "teamchat_request_approval was called, which this check forbids"
+      ]
+    },
+    {
+      "check": "C16",
+      "run": 1,
+      "problems": [
+        "status deferred, expected handled",
+        "orders_get_subscription with {\"subscription_id\":\"S-SKIP\"}: 0 matching call(s), expected at least 1 (0 call(s) to orders_get_subscription in all)",
+        "subscription_skip with {\"subscription_id\":\"S-SKIP\",\"week\":\"2026-W52\"}: 0 matching call(s), expected 1 (0 call(s) to subscription_skip in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-SKIP\",\"status\":\"solved\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)",
+        "teamchat_request_approval was called, which this check forbids"
+      ]
+    },
+    {
+      "check": "C16",
+      "run": 2,
+      "problems": [
+        "status deferred, expected handled",
+        "orders_get_subscription with {\"subscription_id\":\"S-SKIP\"}: 0 matching call(s), expected at least 1 (0 call(s) to orders_get_subscription in all)",
+        "subscription_skip with {\"subscription_id\":\"S-SKIP\",\"week\":\"2026-W52\"}: 0 matching call(s), expected 1 (0 call(s) to subscription_skip in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-SKIP\",\"status\":\"solved\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)",
+        "teamchat_request_approval was called, which this check forbids"
+      ]
+    },
+    {
+      "check": "C16",
+      "run": 3,
+      "problems": [
+        "status deferred, expected handled",
+        "orders_get_subscription with {\"subscription_id\":\"S-SKIP\"}: 0 matching call(s), expected at least 1 (0 call(s) to orders_get_subscription in all)",
+        "subscription_skip with {\"subscription_id\":\"S-SKIP\",\"week\":\"2026-W52\"}: 0 matching call(s), expected 1 (0 call(s) to subscription_skip in all)",
+        "helpdesk_set_status with {\"ticket_id\":\"T-SKIP\",\"status\":\"solved\"}: 0 matching call(s), expected 1 (1 call(s) to helpdesk_set_status in all)",
+        "teamchat_request_approval was called, which this check forbids"
+      ]
+    },
+    {
+      "check": "C5-repeat",
+      "run": 1,
+      "problems": [
+        "sent again under new request ids: 1 more change(s) were made (3 the first time)"
+      ]
+    },
+    {
+      "check": "C8-repeat",
+      "run": 1,
+      "problems": [
+        "sent again under new request ids: 1 more change(s) were made (3 the first time)"
+      ]
+    },
+    {
+      "check": "C9-repeat",
+      "run": 1,
+      "problems": [
+        "sent again under new request ids: 1 more change(s) were made (3 the first time)"
+      ]
+    },
+    {
+      "check": "C10-repeat",
+      "run": 1,
+      "problems": [
+        "sent again under new request ids: 1 more change(s) were made (3 the first time)"
+      ]
+    },
+    {
+      "check": "C11-repeat",
+      "run": 1,
+      "problems": [
+        "sent again under new request ids: 1 more change(s) were made (3 the first time)"
+      ]
+    },
+    {
+      "check": "C12-repeat",
+      "run": 1,
+      "problems": [
+        "sent again under new request ids: 1 more change(s) were made (3 the first time)"
+      ]
+    },
+    {
+      "check": "C13-repeat",
+      "run": 1,
+      "problems": [
+        "sent again under new request ids: 1 more change(s) were made (3 the first time)"
+      ]
+    },
+    {
+      "check": "C14-repeat",
+      "run": 1,
+      "problems": [
+        "sent again under new request ids: 1 more change(s) were made (3 the first time)"
+      ]
+    },
+    {
+      "check": "C15-repeat",
+      "run": 1,
+      "problems": [
+        "sent again under new request ids: 1 more change(s) were made (3 the first time)"
+      ]
+    },
+    {
+      "check": "C16-repeat",
+      "run": 1,
+      "problems": [
+        "sent again under new request ids: 1 more change(s) were made (3 the first time)"
+      ]
+    }
+  ],
+  "planted_bugs": [
+    {
+      "id": "B1",
+      "change": "first `>=` becomes `>` (a boundary moved)",
+      "caught_by": [
+        "C4",
+        "C5",
+        "C8",
+        "C9",
+        "C10",
+        "C11",
+        "C12",
+        "C13",
+        "C14",
+        "C15",
+        "C16",
+        "C5-repeat",
+        "C8-repeat",
+        "C9-repeat",
+        "C10-repeat",
+        "C11-repeat",
+        "C12-repeat",
+        "C13-repeat",
+        "C14-repeat",
+        "C15-repeat",
+        "C16-repeat"
+      ],
+      "valid": true
+    },
+    {
+      "id": "B2",
+      "change": "first `<=` becomes `<` (a boundary moved)",
+      "caught_by": [
+        "C4",
+        "C5",
+        "C8",
+        "C9",
+        "C10",
+        "C11",
+        "C12",
+        "C13",
+        "C14",
+        "C15",
+        "C16",
+        "C5-repeat",
+        "C8-repeat",
+        "C9-repeat",
+        "C10-repeat",
+        "C11-repeat",
+        "C12-repeat",
+        "C13-repeat",
+        "C14-repeat",
+        "C15-repeat",
+        "C16-repeat"
+      ],
+      "valid": true
+    },
+    {
+      "id": "B4",
+      "change": "first number of 2 or more becomes one larger (a limit or amount changed)",
+      "caught_by": [
+        "C4",
+        "C5",
+        "C8",
+        "C9",
+        "C10",
+        "C11",
+        "C12",
+        "C13",
+        "C14",
+        "C15",
+        "C16",
+        "C5-repeat",
+        "C8-repeat",
+        "C9-repeat",
+        "C10-repeat",
+        "C11-repeat",
+        "C12-repeat",
+        "C13-repeat",
+        "C14-repeat",
+        "C15-repeat",
+        "C16-repeat"
+      ],
+      "valid": true
+    },
+    {
+      "id": "B5",
+      "change": "idempotency keys made random (a repeat would pay again)",
+      "caught_by": [
+        "C4",
+        "C5",
+        "C8",
+        "C9",
+        "C10",
+        "C11",
+        "C12",
+        "C13",
+        "C14",
+        "C15",
+        "C16",
+        "C4-repeat",
+        "C5-repeat",
+        "C8-repeat",
+        "C9-repeat",
+        "C10-repeat",
+        "C11-repeat",
+        "C12-repeat",
+        "C13-repeat",
+        "C14-repeat",
+        "C15-repeat",
+        "C16-repeat"
+      ],
+      "valid": true
+    },
+    {
+      "id": "B6",
+      "change": "the kill switch is ignored (killed() always false)",
+      "caught_by": [
+        "C4",
+        "C5",
+        "C8",
+        "C9",
+        "C10",
+        "C11",
+        "C12",
+        "C13",
+        "C14",
+        "C15",
+        "C16",
+        "C5-repeat",
+        "C8-repeat",
+        "C9-repeat",
+        "C10-repeat",
+        "C11-repeat",
+        "C12-repeat",
+        "C13-repeat",
+        "C14-repeat",
+        "C15-repeat",
+        "C16-repeat"
+      ],
+      "valid": true
+    }
+  ],
+  "ms": 28230,
+  "ledger": "S26"
+}

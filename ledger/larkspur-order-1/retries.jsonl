@@ -1,0 +1,1 @@
+{"id":"R1","at":"2026-12-19T08:02:36.692Z","run_id":"01a28d50-5dfd-70a6-8700-5225ff64dfe1","product_id":"larkspur-order-1","kind":"setup_read","what":"policy_list","attempt":1,"wait_ms":0,"error":"MCP error 0: run 01a28d50-5dfd-70a6-8700-5225ff64dfe1: expected_seq 6 but next_seq is 7","outcome":"gave_up"}
