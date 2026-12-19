@@ -248,3 +248,75 @@ describe("5. a product can never call the factory's own tools", () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe("6. exact call counts only for tools that change something (C5, rehearsal 01a28d39)", { timeout: 60_000 }, () => {
+  // C5 exactly as the examiner wrote it (args_json as it arrived).
+  const C5 = {
+    title: "Repeated request produces only the first refund and confirmation",
+    rules: ["D1"],
+    money: true,
+    boundary: { limit: 0, side: "none" },
+    steps: [
+      { kind: "deliver", type: "ticket.created", payload_json: '{"ticket_id":"T-103","order_id":"O-103"}', virtual_now: "2026-12-19T08:10:00Z" },
+      { kind: "deliver", type: "ticket.created", payload_json: '{"ticket_id":"T-103","order_id":"O-103"}', virtual_now: "2026-12-19T08:10:01Z" },
+    ],
+    world_json: JSON.stringify({
+      helpdesk_get_ticket: { ticket_id: "T-103", order_id: "O-103", requested_refund_amount_cents: 1600, status: "open" },
+      payments_get: { order_id: "O-103", paid_amount_cents: 4200, refunded_amount_cents: 0, status: "paid" },
+    }),
+    expect: {
+      status: ["handled"],
+      calls: [
+        { tool: "helpdesk_get_ticket", args_json: '{"ticket_id":"T-103"}', count: 1 },
+        { tool: "payments_refund", args_json: '{"order_id":"O-103","amount":1600}', count: 1 },
+        { tool: "helpdesk_reply", args_json: '{"ticket_id":"T-103"}', count: 1 },
+        { tool: "helpdesk_set_status", args_json: '{"ticket_id":"T-103","status":"solved"}', count: 1 },
+      ],
+      forbidden_tools: ["payments_issue_credit", "teamchat_request_approval"],
+      no_money: false,
+    },
+  };
+  const tools = ["helpdesk_get_ticket", "payments_get", "payments_refund", "helpdesk_reply", "helpdesk_set_status", "payments_issue_credit", "teamchat_request_approval"];
+
+  it("the lookup's exact count is relaxed and recorded; the counts on changes stay", async () => {
+    const { isChangingTool } = await import("../src/checks.js");
+    expect(["payments_refund", "helpdesk_reply", "helpdesk_set_status", "teamchat_request_approval", "helpdesk_note", "subscription_skip"].every(isChangingTool)).toBe(true);
+    expect(["helpdesk_get_ticket", "payments_get", "helpdesk_search", "orders_list", "teamchat_get_approval"].some(isChangingTool)).toBe(false);
+    const { parseChecks } = await import("../src/checks.js");
+    const [c] = parseChecks([C5 as never], MOLD, tools, "x").checks;
+    expect(c!.expect.calls.map((x) => [x.tool, x.count])).toEqual([["helpdesk_get_ticket", undefined], ["payments_refund", 1], ["helpdesk_reply", 1], ["helpdesk_set_status", 1]]);
+    expect(c!.relaxed).toEqual(["helpdesk_get_ticket: exactly 1 → at least 1 (a lookup changes nothing)"]);
+  });
+
+  it("a correct product that reads the ticket on both sends (refunds and replies once) now passes C5", async () => {
+    const { parseChecks } = await import("../src/checks.js");
+    const { runGate } = await import("../src/gate.js");
+    const API = (await import("node:fs")).readFileSync(join(import.meta.dirname, "..", "src", "runtime", "product-api.ts"), "utf8");
+    const dir = tmp("c5-");
+    mkdirSync(join(dir, "src"), { recursive: true });
+    mkdirSync(join(dir, "harness"), { recursive: true });
+    writeFileSync(join(dir, "harness", "product-api.ts"), API);
+    // Reads the ticket every time (as the rehearsal's build did); money and replies keyed by the ticket.
+    writeFileSync(join(dir, "src", "product.ts"), `import type { Product } from "../harness/product-api.js";
+export const product: Product = { handlers: { "ticket.created": async (d, ctx) => {
+  const t = String(d.payload.ticket_id);
+  const ticket = await ctx.world("helpdesk_get_ticket", { ticket_id: t });
+  const order = String(ticket.order_id);
+  await ctx.money("payments_refund", { order_id: order, amount: Number(ticket.requested_refund_amount_cents) }, ctx.idempotencyKey(t, "refund"));
+  await ctx.world("helpdesk_reply", { ticket_id: t, text: "Refunded." }, ctx.idempotencyKey(t, "reply"));
+  await ctx.world("helpdesk_set_status", { ticket_id: t, status: "solved" }, ctx.idempotencyKey(t, "status"));
+  return { status: "handled", summary: "D1" };
+} } };
+`);
+    const opts = { ledger: createLedger(tmp("l-")), logger: memoryLogger().logger, models: [], runId: "r", recordsDir: tmp("g-"), plantBugs: false };
+    const input = (checks: never[]) => ({ productId: "p", version: "1.0.0", sha: "a".repeat(40), worktree: dir, attempt: 0, checks, coverage: {}, uncovered: [] });
+    // Before the fix (the count kept on the lookup): fails, as in the rehearsal.
+    const strict = parseChecks([C5 as never], MOLD, tools, "x").checks.map((c) => ({ ...c, expect: { ...c.expect, calls: c.expect.calls.map((x) => (x.tool === "helpdesk_get_ticket" ? { ...x, count: 1 } : x)) } }));
+    const before = await runGate(opts, input(strict as never[]));
+    expect(before.record.pass).toBe(false);
+    expect(before.record.failures[0]!.problems[0]).toMatch(/helpdesk_get_ticket .*2 call\(s\) to helpdesk_get_ticket in all/);
+    // After: passes; the refund and the reply still count exactly once.
+    const after = await runGate(opts, input(parseChecks([C5 as never], MOLD, tools, "x").checks as never[]));
+    expect(after.record.pass).toBe(true);
+  });
+});

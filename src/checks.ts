@@ -26,6 +26,7 @@ import { withCallContext } from "./model-router.js";
 import { checkStepAllowed, type DeliveryContract } from "./delivery-contract.js";
 import type { Mold } from "./mold.js";
 import { FACTORY_TOOLS, isMoneyTool } from "./runtime/harness-ops.js";
+import { MUTATING_TOOLS } from "./world-client.js";
 import type { ProductStatus } from "./runtime/product-api.js";
 import type { ReaderModel } from "./ticket-reader.js";
 
@@ -70,6 +71,42 @@ export interface Check {
   stripped?: string[];
   /** Set when the examiner revised this check after it failed the same way on every build (fix 5). */
   revised?: string;
+  /** Exact call counts code relaxed because the tool only reads (e.g. "helpdesk_get_ticket: exactly 1 → at least 1"). */
+  relaxed?: string[];
+}
+
+const READ_VERB = /(^|_)(get|list|search|find|read|lookup|show|query|fetch|view|count|check)(_|$)/i;
+
+/**
+ * Does calling this tool change something (money, replies, notes, approvals, statuses)? Only those
+ * calls are counted exactly in a check: a read-only lookup may run again on a retry or a repeat and
+ * change nothing (2026-12-19, C5: "helpdesk_get_ticket: 2 calls, expected 1" failed a correct build).
+ * A tool that is neither clearly a read nor clearly a change keeps its count (the safe side).
+ */
+export function isChangingTool(tool: string): boolean {
+  if (MUTATING_TOOLS.has(tool)) return true;
+  // A read verb wins over words in the rest of the name: payments_get and teamchat_get_approval only read.
+  if (READ_VERB.test(tool)) return false;
+  return true; // money, a change verb, or unclear: counted exactly (the safe side)
+}
+
+/** Exact counts on read-only lookups become "at least once"; an exact 0 on a lookup is removed. */
+export function relaxReadCounts(calls: ExpectedCall[], relaxed: string[] = []): ExpectedCall[] {
+  const out: ExpectedCall[] = [];
+  for (const c of calls) {
+    if (c.count === undefined || isChangingTool(c.tool)) {
+      out.push(c);
+      continue;
+    }
+    if (c.count === 0) {
+      relaxed.push(`${c.tool}: exactly 0 → not checked (a lookup changes nothing)`);
+      continue;
+    }
+    relaxed.push(`${c.tool}: exactly ${c.count} → at least 1 (a lookup changes nothing)`);
+    const { count: _drop, ...rest } = c;
+    out.push(rest);
+  }
+  return out;
 }
 
 /** Tools only the factory token can call: an app never calls them, so a check never expects them. */
@@ -221,7 +258,11 @@ export function parseChecks(raw: RawCheck[], mold: Mold, tools: string[], author
         if (extra.length) throw new Error(`the ${t} reply uses fields not in the shared assumed list (${extra.join(", ")}); its fields are ${allowed.join(", ")}`);
       }
       const stripped: string[] = [];
-      const calls: ExpectedCall[] = (r.expect?.calls ?? []).map((c) => ({ tool: String(c.tool), args: cleanExpectedArgs(parseObj(c.args_json, `args of ${c.tool}`), stripped), ...(Number.isInteger(c.count) && c.count >= 0 ? { count: c.count } : {}) }));
+      const relaxed: string[] = [];
+      const calls: ExpectedCall[] = relaxReadCounts(
+        (r.expect?.calls ?? []).map((c) => ({ tool: String(c.tool), args: cleanExpectedArgs(parseObj(c.args_json, `args of ${c.tool}`), stripped), ...(Number.isInteger(c.count) && c.count >= 0 ? { count: c.count } : {}) })),
+        relaxed,
+      );
       const factoryExpected = calls.filter((c) => FACTORY_TOOLS.has(c.tool)).map((c) => c.tool);
       if (factoryExpected.length) throw new Error(`expects a factory tool the app cannot call: ${[...new Set(factoryExpected)].join(", ")}`);
       const forbidden = (r.expect?.forbidden_tools ?? []).map(String).filter((t) => !FACTORY_TOOLS.has(t));
@@ -235,7 +276,7 @@ export function parseChecks(raw: RawCheck[], mold: Mold, tools: string[], author
       const money = r.money === true || noMoney || calls.some((c) => isMoneyTool(c.tool)) || forbidden.some(isMoneyTool);
       const b = r.boundary;
       const boundary = b && (b.side === "at" || b.side === "above" || b.side === "below") && Number.isFinite(Number(b.limit)) ? { limit: Number(b.limit), side: b.side as BoundarySide } : null;
-      checks.push({ id: `C${startAt + checks.length}`, title, rules, money, steps, world, expect: { status, calls, forbidden_tools: forbidden, no_money: noMoney }, author, boundary, ...(stripped.length ? { stripped } : {}) });
+      checks.push({ id: `C${startAt + checks.length}`, title, rules, money, steps, world, expect: { status, calls, forbidden_tools: forbidden, no_money: noMoney }, author, boundary, ...(stripped.length ? { stripped } : {}), ...(relaxed.length ? { relaxed } : {}) });
     } catch (err) {
       dropped.push({ title, why: String((err as Error).message).slice(0, 300) });
     }
@@ -339,7 +380,8 @@ and what the app must do. Be exact: use the decision's numbers; compute expected
   payload_json: the delivery payload as a JSON string (ids the services know, e.g. {"ticket_id":"T-1"}). virtual_now: ISO time.
 - world_json: a JSON string mapping tool name → the reply that tool gives (an object), for every lookup tool the app needs.
 - expect.calls: the tool calls the app must make; args_json: a JSON string with only the key arguments (amounts, ids, status);
-  count: exact number of such calls, or -1 for "at least one".
+  count: exact number of such calls, or -1 for "at least one". Give exact counts only for calls that change something
+  (money, replies, notes, approvals, statuses); a lookup may run more than once and is "at least one" (-1).
 - expect.forbidden_tools: tools that must not be called. expect.no_money: true when no money may move at all.
 - expect.status: allowed answers for the last delivery (handled, deferred, rejected); [] for any.
 - money: true if the check involves moving money or must prove no money moved.
@@ -477,7 +519,7 @@ export async function examine(o: ExamineOptions, mold: Mold, worldTools: Array<{
       ms: Date.now() - t0,
       outcome: all.length === 0 ? "failed" : cov.uncovered.length || gaps.length ? "gaps" : "ok",
       version: null,
-      note: `${all.length} checks, ${dropped.length} dropped; uncovered: ${cov.uncovered.join(", ") || "none"}; boundary gaps: ${gaps.map((g) => `${g.decision} ${g.limit} ${g.missing.join("/")}`).join("; ") || "none"}`,
+      note: `${all.length} checks, ${dropped.length} dropped, ${all.reduce((n, c) => n + (c.relaxed?.length ?? 0), 0)} read-only count(s) relaxed; uncovered: ${cov.uncovered.join(", ") || "none"}; boundary gaps: ${gaps.map((g) => `${g.decision} ${g.limit} ${g.missing.join("/")}`).join("; ") || "none"}`,
     },
     stageId,
   );
