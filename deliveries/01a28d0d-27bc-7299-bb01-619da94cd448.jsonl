@@ -1,0 +1,3 @@
+{"request_id":"CK-1","product_id":"check-order-1","kind":"ticket.created","served_by_version":"1.0.0","status":"deferred","time":"2026-12-19T06:53:19.349Z","virtual_now":"2026-01-05T09:01:30Z","handle_ms":3,"world_calls":[]}
+{"request_id":"CK-2","product_id":"check-order-1","kind":"ticket.created","served_by_version":"1.0.0","status":"deferred","time":"2026-12-19T06:53:30.732Z","virtual_now":"2026-01-05T09:03:00Z","handle_ms":6,"world_calls":[]}
+{"request_id":"schedule-1","product_id":"check-order-1","kind":"schedule.daily_summary","served_by_version":"1.0.0","status":"deferred","time":"2026-12-19T06:53:35.597Z","virtual_now":"2026-01-05T09:04:00Z","handle_ms":7,"world_calls":[]}

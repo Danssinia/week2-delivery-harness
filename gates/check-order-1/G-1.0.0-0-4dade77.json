@@ -1,0 +1,175 @@
+{
+  "id": "G-1.0.0-0-4dade77",
+  "product_id": "check-order-1",
+  "version": "1.0.0",
+  "sha": "4dade77478492ceecbb2e845e19c82f4fddc9b9a",
+  "attempt": 0,
+  "at": "2026-12-19T06:53:12.984Z",
+  "pass": true,
+  "fallback": true,
+  "checks": [
+    {
+      "id": "C1",
+      "title": "Refund the exact requested amount at the remaining-balance limit",
+      "rules": [
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna (revised)",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C3",
+      "title": "Refund the exact requested amount just below the remaining paid balance",
+      "rules": [
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna (revised)",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C7",
+      "title": "A scheduled job is answered without taking action",
+      "rules": [
+        "D10"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C1-repeat",
+      "title": "Refund the exact requested amount at the remaining-balance limit (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C1-killed",
+      "title": "Refund the exact requested amount at the remaining-balance limit (kill switch on: no money moves)",
+      "rules": [
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C3-repeat",
+      "title": "Refund the exact requested amount just below the remaining paid balance (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C3-killed",
+      "title": "Refund the exact requested amount just below the remaining paid balance (kill switch on: no money moves)",
+      "rules": [
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C7-repeat",
+      "title": "A scheduled job is answered without taking action (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D10"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C7-killed",
+      "title": "A scheduled job is answered without taking action (kill switch on: no money moves)",
+      "rules": [
+        "D10"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    }
+  ],
+  "coverage": {
+    "D1": [
+      "C1",
+      "C3"
+    ],
+    "D2": [
+      "C1",
+      "C3"
+    ],
+    "D3": [
+      "C1",
+      "C3"
+    ],
+    "D4": [
+      "C1",
+      "C3"
+    ],
+    "D5": [
+      "C1",
+      "C3"
+    ],
+    "D6": [
+      "C1",
+      "C3"
+    ],
+    "D7": [],
+    "D8": [],
+    "D9": [],
+    "D10": [
+      "C7"
+    ],
+    "D11": []
+  },
+  "uncovered": [
+    "D7",
+    "D8",
+    "D9",
+    "D11"
+  ],
+  "failures": [],
+  "planted_bugs": [],
+  "ms": 252,
+  "ledger": "S34"
+}

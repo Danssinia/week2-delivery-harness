@@ -23,3 +23,11 @@
 {"id":"R23","at":"2026-12-18T19:50:18.886Z","run_id":null,"product_id":null,"kind":"relay_reconnect","what":"relay","attempt":0,"wait_ms":2000,"error":"TypeError: fetch failed","outcome":"retrying"}
 {"id":"R24","at":"2026-12-18T19:51:03.668Z","run_id":null,"product_id":null,"kind":"relay_reconnect","what":"relay","attempt":0,"wait_ms":5000,"error":"TypeError: fetch failed","outcome":"retrying"}
 {"id":"R25","at":"2026-12-18T19:51:30.398Z","run_id":null,"product_id":null,"kind":"relay_reconnect","what":"relay","attempt":0,"wait_ms":10000,"error":"TypeError: fetch failed","outcome":"retrying"}
+{"id":"R26","at":"2026-12-18T19:55:03.774Z","run_id":null,"product_id":null,"kind":"relay_reconnect","what":"relay","attempt":0,"wait_ms":1000,"error":"TypeError: fetch failed","outcome":"retrying"}
+{"id":"R27","at":"2026-12-18T19:57:33.688Z","run_id":null,"product_id":null,"kind":"relay_reconnect","what":"relay","attempt":0,"wait_ms":1000,"error":"TypeError: fetch failed","outcome":"retrying"}
+{"id":"R28","at":"2026-12-18T19:59:01.778Z","run_id":null,"product_id":null,"kind":"relay_reconnect","what":"relay","attempt":0,"wait_ms":1000,"error":"TypeError: fetch failed","outcome":"retrying"}
+{"id":"R29","at":"2026-12-18T19:59:27.253Z","run_id":null,"product_id":null,"kind":"relay_reconnect","what":"relay","attempt":0,"wait_ms":2000,"error":"TypeError: fetch failed","outcome":"retrying"}
+{"id":"R30","at":"2026-12-18T20:00:21.035Z","run_id":null,"product_id":null,"kind":"relay_reconnect","what":"relay","attempt":0,"wait_ms":5000,"error":"TypeError: fetch failed","outcome":"retrying"}
+{"id":"R31","at":"2026-12-18T20:00:46.530Z","run_id":null,"product_id":null,"kind":"relay_reconnect","what":"relay","attempt":0,"wait_ms":10000,"error":"TypeError: fetch failed","outcome":"retrying"}
+{"id":"R32","at":"2026-12-18T20:01:39.130Z","run_id":null,"product_id":null,"kind":"relay_reconnect","what":"relay","attempt":0,"wait_ms":20000,"error":"TypeError: fetch failed","outcome":"retrying"}
+{"id":"R33","at":"2026-12-18T20:03:36.369Z","run_id":null,"product_id":null,"kind":"relay_reconnect","what":"relay","attempt":0,"wait_ms":1000,"error":"TypeError: fetch failed","outcome":"retrying"}
