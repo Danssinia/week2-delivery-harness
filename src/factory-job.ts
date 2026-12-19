@@ -39,7 +39,7 @@ import { buildFirstRelease } from "./release.js";
 import { runKey } from "./run-scope.js";
 import type { VersionManager } from "./runtime/versions.js";
 import type { ReaderModel } from "./ticket-reader.js";
-import { createWorldClient, WorldError, type WorldConnection } from "./world-client.js";
+import { createWorldClient, isTryAgain, TRY_AGAIN_PAUSES_MS, WorldError, type WorldConnection } from "./world-client.js";
 import { assumeReplyFields, collectWorldSamples, samplesFile } from "./world-samples.js";
 import { join } from "node:path";
 import { rememberWorldTools } from "./world-tools.js";
@@ -78,12 +78,18 @@ export interface FactoryJobOptions {
   /** Change orders that arrive before the first build is done wait this long for it. DEFAULT 30 min. */
   changeWaitMs?: number;
   implementTimeoutMs?: number;
+  /** How often a change build checks whether the run has ended. DEFAULT 30 s. */
+  runEndPollMs?: number;
+  /** Pauses between "try again" retries of mark_build_complete (tests: short). */
+  tryAgainPausesMs?: number[];
   /** Overrides for the setup retries (tests: no real pauses). */
   setupRetry?: { retries?: number; pausesMs?: number[]; attemptTimeoutMs?: number; sleep?: (ms: number) => Promise<void> };
   now?: () => number;
 }
 
 const CONTEXT = "factory_product";
+/** World answers that mean the run is over. */
+const RUN_OVER = /run_ended|run_closed|phase_closed|expired|the run has ended/i;
 
 export function createFactoryJob(o: FactoryJobOptions): BuildJob {
   const { memory, logger, ledger } = o;
@@ -170,13 +176,19 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
       setState("deploying", { stage: "mark_build_complete", release: first.record.version });
       const notes = first.kind === "fallback" ? `FALLBACK release: no build passed the hidden checks in time; every delivery goes to a person and no money moves. Gate ${first.record.gate}.` : `Built by the harness: ${first.attempts} build attempt(s), gate ${first.record.gate}.`;
       const release = { product_id: productId, version: first.record.version, repo_url: first.record.repo_url, commit_sha: first.record.commit, notes };
+      // Retried on a lost answer or an "internal / try again" answer, up to 3 tries: a second call
+      // returns the first result. The order is marked failed only after the last try.
       let marked: Record<string, unknown> | undefined;
       for (let attempt = 1; !marked; attempt++) {
         try {
           marked = await world.call("mark_build_complete", { order_id: order.order_id, release }, { budgetMs: 60_000 });
         } catch (err) {
-          if (err instanceof WorldError || attempt >= 3) throw err;
-          await new Promise((r) => setTimeout(r, 1_000 * attempt));
+          const again = !(err instanceof WorldError) || isTryAgain(err);
+          if (!again || attempt >= 3) throw err;
+          const wait = o.tryAgainPausesMs?.[attempt - 1] ?? TRY_AGAIN_PAUSES_MS[attempt - 1] ?? 5_000;
+          ledger.retry({ run_id: order.run_id, product_id: productId, kind: "world_call", what: "mark_build_complete", attempt, wait_ms: wait, error: String((err as Error).message).slice(0, 300), outcome: "retrying" });
+          logger.event("mark_build_complete_retry", { ...ids, attempt, wait_ms: wait, error: String((err as Error).message).slice(0, 200) });
+          await new Promise((r) => setTimeout(r, wait));
         }
       }
       memory.put(BUILD_MARKED, productKey, { order_id: order.order_id, version: first.record.version, seq: marked.seq ?? null, at: new Date().toISOString() });
@@ -227,6 +239,17 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
       }
       if (!ctx) throw new Error("no built product to change in this run");
       setState("building", { stage: "change pipeline", release: ctx.liveVersion });
+      // Watch for the run's end while the change builds: a build after the run is wasted work.
+      const stop = new AbortController();
+      const watch = setInterval(() => {
+        void world.call("view", {}, { budgetMs: 10_000 }).catch((err) => {
+          if (err instanceof WorldError && RUN_OVER.test(`${err.code} ${err.message}`)) {
+            logger.event("run_ended_seen", { ...ids, code: err.code });
+            stop.abort();
+          }
+        });
+      }, o.runEndPollMs ?? 30_000);
+      watch.unref?.();
       const out = await runChangeOrder(
         {
           repos: o.repos,
@@ -258,12 +281,16 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
           samples: ctx.samples,
           contract: ctx.contract,
           assumedFields: ctx.assumedFields,
+          signal: stop.signal,
           implementTimeoutMs: o.implementTimeoutMs,
         },
       );
+      clearInterval(watch);
       if (out.ok) {
         memory.put(CONTEXT, productKey, { ...ctx, mold: out.mold, liveVersion: out.version, holdoutPath: join(o.holdoutDir, order.product_id.replace(/[^A-Za-z0-9._-]/g, "_"), `checks-mold-v${out.mold.mold_version}.json`) } satisfies ProductContext);
         setState("live", { stage: "shift", release: out.version, note: `${out.path} path; live ${out.timeline.reported_ms} ms after the order` });
+      } else if (stop.signal.aborted) {
+        setState("failed", { stage: "change pipeline", release: ctx.liveVersion, note: `the run ended during the change build; ${ctx.liveVersion} stays live` });
       } else {
         setState("failed", { stage: "change pipeline", release: ctx.liveVersion, note: `${ctx.liveVersion} stays live: ${out.reason ?? "no build passed"}` });
       }

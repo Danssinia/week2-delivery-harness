@@ -36,7 +36,7 @@ import { withCallContext } from "./model-router.js";
 import { AREAS, renderMold, type Area, type Decision, type Mold } from "./mold.js";
 import { issuesFromMold } from "./mold-issues.js";
 import type { ProductHome } from "./product-home.js";
-import { publishChecks, releaseVersion, suspectReexaminer, type ReleaseDeps } from "./release.js";
+import { publishChecks, releaseVersion, suspectReexaminer, weakGateStrengthener, type ReleaseDeps } from "./release.js";
 import type { ReleaseRecord } from "./releases.js";
 import { runStageLoop } from "./stage-loop.js";
 import type { ReaderModel } from "./ticket-reader.js";
@@ -188,6 +188,8 @@ export interface ChangeInput {
   contract?: DeliveryContract;
   /** Assumed reply fields from v1 (DEFAULT). */
   assumedFields?: Record<string, string[]>;
+  /** Aborted when the run ends: the change build stops at the next step. */
+  signal?: AbortSignal;
 }
 
 export interface ChangeOutcome {
@@ -240,6 +242,15 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
   d.ledger.stage({ ...base, stage: "change", harness: "harness", model: r.ok ? r.model : "none", tokens_in: calls.reduce((a, c) => a + Number(c.tokens_in || 0), 0), tokens_out: calls.reduce((a, c) => a + Number(c.tokens_out || 0), 0), cost_usd: calls.reduce((a, c) => a + Number(c.cost_usd || 0), 0), cost_kind: "free", ms: Date.now() - mT0, outcome: r.ok ? "ok" : "no_model", issue, note: `mold v${v2.mold_version}: changed ${applied.changed.join(",") || "-"}, new ${applied.added.join(",") || "-"}, removed ${applied.removed.join(",") || "-"}` }, mId);
   timeline.mold_v2_ms = at();
 
+  /** The run ended: stop here, write it down, keep the live version. */
+  const stopped = (where: string): ChangeOutcome => {
+    timeline.stopped_ms = at();
+    d.ledger.stage({ ...base, stage: "change-live", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: at(), outcome: "stopped", issue, note: `the run ended ${where}; ${i.liveVersion} stays live` });
+    d.logger.event("change_build_stopped", { product_id: productId, version, where, ms: at() });
+    return { ok: false, version, path: "none", mold: v2, record: null, gates, timeline, reason: "the run ended" };
+  };
+  if (i.signal?.aborted) return stopped("after mold v2");
+
   // 2. checks: keep v1's for decisions that did not change; new ones for the changed and new.
   const kept = i.checks.filter((c) => c.rules.every((x) => !touched.includes(x) && !applied.removed.includes(x)) && !c.author.startsWith("derived"));
   const examineOpts = { models: d.examinerModels, ledger: d.ledger, logger: d.logger, runId: i.runId, samples: i.samples, contract: i.contract, assumedFields: i.assumedFields };
@@ -258,14 +269,42 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
       await publishChecks(d.repos, i.home, v2, next).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
     },
   });
+  const strengthen = weakGateStrengthener({
+    examineOpts,
+    mold: v2,
+    worldTools: i.worldTools,
+    version,
+    claimsPath: d.claimsPath,
+    onStrengthened: async (next) => {
+      saveHoldouts(i.holdoutDir, productId, v2.mold_version, next);
+      await publishChecks(d.repos, i.home, v2, next).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
+    },
+  });
   const gate = async (sha: string, attempt: number) => {
     const wt = await d.repos.worktree(i.home.repo, sha);
-    const g = await runGate({ ledger: d.ledger, logger: d.logger, models: d.productModels, runId: i.runId, recordsDir: d.gatesDir }, { productId, version, sha, worktree: wt, attempt, checks: examined.checks, coverage: examined.coverage, uncovered: examined.uncovered });
-    gates.push(g.record);
+    const run = async (att: number) => {
+      const g = await runGate({ ledger: d.ledger, logger: d.logger, models: d.productModels, runId: i.runId, recordsDir: d.gatesDir }, { productId, version, sha, worktree: wt, attempt: att, checks: examined.checks, coverage: examined.coverage, uncovered: examined.uncovered });
+      gates.push(g.record);
+      return g;
+    };
+    let g = await run(attempt);
     // Fix 5 for change orders too: a check failing the same way on every build is re-examined once.
-    if (!g.record.pass) examined = (await reexamine(gates, examined)) ?? examined;
+    if (!g.record.pass) {
+      examined = (await reexamine(gates, examined)) ?? examined;
+      return g;
+    }
+    // Passed with weak checks: ask once for stronger ones and gate the same commit again.
+    const stronger = await strengthen.maybe(g.record, examined);
+    if (stronger) {
+      examined = stronger;
+      g = await run(attempt + 10);
+      if (!g.record.pass) return g;
+    }
+    strengthen.recordIfWeak(g.record);
     return g;
   };
+
+  if (i.signal?.aborted) return stopped("after the checks");
 
   // 3a. the fast path: only numbers changed, and policy.ts takes the edit.
   let sha: string | null = null;
@@ -297,6 +336,7 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
   }
 
   // 3b. the full build, when the fast path did not apply or did not pass.
+  if (!sha && i.signal?.aborted) return stopped("before the full build");
   if (!sha) {
     const out = await runStageLoop(
       { ledger: d.ledger, repos: d.repos, logger: d.logger, models: d.analyseModels, builder: d.builder, gate: async ({ sha: s, attempt }) => { const g = await gate(s, attempt + 1); return { pass: g.record.pass, feedback: g.feedback, ref: g.record.id }; } },
@@ -309,6 +349,7 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
         maxRetries: i.maxRetries,
         implementTimeoutMs: i.implementTimeoutMs,
         samplesJson: i.samples,
+        signal: i.signal,
         requireFieldsHelper: Boolean(i.assumedFields && Object.keys(i.assumedFields).length),
         extraInstructions: `This is change order ${i.changeOrderId}. Change only what it needs; keep every other decision working.\nThe change order: "${i.changeText}"\nChanged decisions: ${applied.changed.join(", ") || "none"}. New: ${applied.added.join(", ") || "none"}. Removed: ${applied.removed.join(", ") || "none"}.`,
       },
@@ -316,6 +357,8 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
     if (out.ok && out.sha) {
       sha = out.sha;
       path = "full";
+    } else if (i.signal?.aborted) {
+      return stopped("during the full build");
     } else {
       timeline.failed_ms = at();
       d.ledger.stage({ ...base, stage: "change-live", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: at(), outcome: "failed", issue, note: `${i.liveVersion} stays live: ${out.reason ?? "no attempt passed"}` });
@@ -325,8 +368,9 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
   }
   timeline.gated_ms = at();
 
+  if (i.signal?.aborted) return stopped("after the gate, before the switch");
   // 4. release beside the live version, switch, report.
-  const passed = gates.find((g) => g.sha === sha && g.pass) ?? null;
+  const passed = [...gates].reverse().find((g) => g.sha === sha && g.pass) ?? null;
   const { record } = await releaseVersion(d, { home: i.home, productKey: i.productKey, runId: i.runId, productId, version, sha, kind: "change", gateId: passed?.id ?? null, changeOrderId: i.changeOrderId });
   const sw = await d.manager.switchTo(i.productKey, version);
   timeline.switched_ms = at();

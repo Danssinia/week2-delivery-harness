@@ -28,6 +28,11 @@ import type { RpcOp } from "./protocol.js";
 /** Tools that move money, by name. Conservative: when in doubt a tool counts as money. */
 export const MONEY_TOOL = /refund|credit|charge|payout|payment|capture|transfer|compensat|discount|voucher|coupon|reimburs/i;
 export const isMoneyTool = (tool: string) => MONEY_TOOL.test(tool);
+/**
+ * Tools only the factory token may use: interviewing the client, the build phase's own calls. A
+ * product never calls them (2026-12-19: a built product called ask_person on the live services).
+ */
+export const FACTORY_TOOLS = new Set(["view", "ask_person", "practice_reset", "mark_build_complete", "report_change_live"]);
 
 export interface OpScope {
   run_id: string | null;
@@ -91,6 +96,10 @@ export function createHarnessOps(o: HarnessOpsOptions): HarnessOps {
     switch (op) {
       case "world": {
         const tool = String(args.tool ?? "");
+        if (FACTORY_TOOLS.has(tool)) {
+          scope.tools?.recordWorldCall({ tool, args: isObject(args.args) ? args.args : {}, outcome: "refused: factory tool" });
+          throw new ProductCallError("factory_tool", `${tool} is the factory's own tool; the app never calls it`);
+        }
         if (isMoneyTool(tool)) throw new ProductCallError("use_money", `${tool} moves money: call ctx.money, not ctx.world`);
         const key = typeof args.idempotencyKey === "string" && args.idempotencyKey ? args.idempotencyKey : undefined;
         return worldCall(scope, tool, isObject(args.args) ? args.args : {}, key);

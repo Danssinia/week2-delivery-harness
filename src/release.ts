@@ -17,7 +17,7 @@
 import { join } from "node:path";
 import type { BuilderRunner } from "./builder.js";
 import type { Clock } from "./build-job.js";
-import { examine, reexamineSuspects, renderCoverage, sameFailureEveryTime, saveHoldouts, writeCheckGaps, type Examined, type ExamineOptions } from "./checks.js";
+import { examine, HARNESS_GUARDED_BUGS, reexamineSuspects, renderCoverage, sameFailureEveryTime, saveHoldouts, strengthenChecks, writeCheckGaps, writeGapLines, type Examined, type ExamineOptions } from "./checks.js";
 import type { DeliveryContract } from "./delivery-contract.js";
 import { runGate, type GateRecord } from "./gate.js";
 import type { Ledger } from "./ledger.js";
@@ -190,6 +190,48 @@ export function suspectReexaminer(o: {
   };
 }
 
+/**
+ * Weak checks (2026-12-19: a gate passed while catching 0 of 5 planted bugs), shared by the first
+ * release and change orders. After a PASSING gate whose checks caught fewer than half of the
+ * catchable planted bugs (HARNESS_GUARDED_BUGS excluded), the examiner is asked ONCE for stronger
+ * checks, and the caller runs the gate again with them. A gate still weak after that is released
+ * anyway (better than the fallback), with the gap in the ledger (`weak-gate`) and in CLAIMS.md.
+ */
+export function weakGateStrengthener(o: {
+  examineOpts: ExamineOptions;
+  mold: Mold;
+  worldTools: Tool[];
+  version: string;
+  claimsPath?: string;
+  onStrengthened: (next: Examined) => Promise<void>;
+}) {
+  let done = false;
+  const weakness = (r: GateRecord) => {
+    const valid = r.planted_bugs.filter((b) => b.valid && !HARNESS_GUARDED_BUGS.has(b.id));
+    const caught = valid.filter((b) => b.caught_by.length > 0).length;
+    return { valid, caught, weak: valid.length > 0 && caught * 2 < valid.length };
+  };
+  return {
+    weakness,
+    async maybe(record: GateRecord, current: Examined): Promise<Examined | null> {
+      if (done || !record.pass || record.fallback || !weakness(record).weak) return null;
+      done = true;
+      const w = weakness(record);
+      const next = await strengthenChecks(o.examineOpts, o.mold, o.worldTools, current, w.valid.filter((b) => b.caught_by.length === 0));
+      if (next.checks.length === current.checks.length) return null; // nothing new: no point in gating again
+      await o.onStrengthened(next);
+      return next;
+    },
+    recordIfWeak(record: GateRecord): void {
+      const w = weakness(record);
+      if (!record.pass || !w.weak) return;
+      const productId = o.mold.product_id;
+      o.examineOpts.ledger.stage({ run_id: o.examineOpts.runId, product_id: productId, stage: "weak-gate", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: 0, outcome: "released_weak", commit: record.sha, version: o.version, note: `checks caught ${w.caught} of ${w.valid.length} planted bugs${done ? " after one request for stronger checks" : ""}; released anyway (better than the fallback); gate ${record.id}` });
+      if (o.claimsPath) writeGapLines(o.claimsPath, `[${productId} v${o.version} weak gate]`, [`**Weak gate**: its checks caught ${w.caught} of ${w.valid.length} planted bugs${done ? " even after one request for stronger checks" : ""}; released anyway because it passed (better than the fallback). Gate ${record.id}.`]);
+    },
+  };
+}
+
 export interface FirstReleaseInput {
   home: ProductHome;
   mold: Mold;
@@ -229,6 +271,17 @@ export async function buildFirstRelease(
   await publishChecks(d.repos, i.home, i.mold, examined).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
 
   const gates: GateRecord[] = [];
+  const strengthen = weakGateStrengthener({
+    examineOpts,
+    mold: i.mold,
+    worldTools: i.worldTools,
+    version,
+    claimsPath: d.claimsPath,
+    onStrengthened: async (next) => {
+      saveHoldouts(i.holdoutDir, productId, i.mold.mold_version, next);
+      await publishChecks(d.repos, i.home, i.mold, next).catch((err) => d.logger.event("checks_publish_failed", { product_id: productId, error: String((err as Error).message) }));
+    },
+  });
   const reexamine = suspectReexaminer({
     examineOpts,
     mold: i.mold,
@@ -248,17 +301,32 @@ export async function buildFirstRelease(
       builder: d.builder,
       gate: async ({ sha, attempt }) => {
         const wt = await d.repos.worktree(i.home.repo, sha);
-        const { record, feedback } = await runGate({ ledger: d.ledger, logger: d.logger, models: d.productModels, runId: i.runId, recordsDir: d.gatesDir }, { productId, version, sha, worktree: wt, attempt, checks: examined.checks, coverage: examined.coverage, uncovered: examined.uncovered });
-        gates.push(record);
-        if (!record.pass) examined = (await reexamine(gates, examined)) ?? examined;
-        return { pass: record.pass, feedback, ref: record.id };
+        const run = async (att: number) => {
+          const g = await runGate({ ledger: d.ledger, logger: d.logger, models: d.productModels, runId: i.runId, recordsDir: d.gatesDir }, { productId, version, sha, worktree: wt, attempt: att, checks: examined.checks, coverage: examined.coverage, uncovered: examined.uncovered });
+          gates.push(g.record);
+          return g;
+        };
+        let { record, feedback } = await run(attempt);
+        if (!record.pass) {
+          examined = (await reexamine(gates, examined)) ?? examined;
+          return { pass: false, feedback, ref: record.id };
+        }
+        // Passed: if its checks are weak, ask once for stronger ones and gate the same commit again.
+        const stronger = await strengthen.maybe(record, examined);
+        if (stronger) {
+          examined = stronger;
+          ({ record, feedback } = await run(attempt + 10));
+          if (!record.pass) return { pass: false, feedback, ref: record.id };
+        }
+        strengthen.recordIfWeak(record);
+        return { pass: true, feedback, ref: record.id };
       },
     },
     { home: i.home, mold: i.mold, runId: i.runId, version, worldTools: i.worldTools, clock: i.clock, maxRetries: i.maxRetries, implementTimeoutMs: i.implementTimeoutMs, samplesJson: i.samples, requireFieldsHelper: Boolean(i.assumedFields && Object.keys(i.assumedFields).length) },
   );
 
   if (out.ok && out.sha) {
-    const gate = gates.find((g) => g.sha === out.sha && g.pass) ?? null;
+    const gate = [...gates].reverse().find((g) => g.sha === out.sha && g.pass) ?? null;
     const { record } = await releaseVersion(d, { home: i.home, productKey: i.productKey, runId: i.runId, productId, version, sha: out.sha, kind: "release", gateId: gate?.id ?? null });
     await d.manager.goLive(i.productKey, version);
     return { kind: "release", record, examined, gates, attempts: out.attempts };

@@ -46,11 +46,12 @@ const TOOLS = [
 ];
 
 /** The fake world: records every call with the role of its token; keeps money idempotent per key, as the real one does. */
-function fakeWorld(o: { hangFirstView?: boolean } = {}) {
+function fakeWorld(o: { hangFirstView?: boolean; internalOnFirstMark?: boolean } = {}) {
   const calls: Array<{ tool: string; args: Record<string, unknown>; role: "factory" | "app" }> = [];
   const refundsByKey = new Map<string, unknown>();
   const ok = (data: unknown): RawToolResult => ({ structuredContent: { ok: true, data, error: null } });
   let views = 0;
+  let marks = 0;
   const handle = async (tool: string, args: Record<string, unknown>, token: string): Promise<RawToolResult> => {
     const role = token === FACTORY ? "factory" : "app";
     calls.push({ tool, args, role });
@@ -75,6 +76,8 @@ function fakeWorld(o: { hangFirstView?: boolean } = {}) {
       case "teamchat_request_approval":
         return ok({ approval_id: `A-${calls.length}` });
       case "mark_build_complete":
+        // 2026-12-19: the world answered "internal … try again" although it had recorded the release.
+        if (o.internalOnFirstMark && ++marks === 1) return { structuredContent: { ok: false, data: null, error: { code: "internal", message: "the call failed; try again or ask an operator" } } };
         return ok({ order_id: args.order_id, product_id: (args.release as Record<string, unknown>).product_id, version: (args.release as Record<string, unknown>).version, seq: 1, repeat: false });
       case "report_change_live":
         return ok({ order_id: args.order_id, version: args.version, seq: 2 });
@@ -366,6 +369,44 @@ describe("rehearsal: the same product id in two runs", { timeout: 300_000 }, () 
         expect(note).toContain(`discovery ${disc} ms`);
       }
       expect(stages.filter((s) => s.stage === "discovery")).toHaveLength(2);
+    } finally {
+      await manager.stopAll();
+    }
+  });
+});
+
+describe("rehearsal: mark_build_complete answers 'internal, try again'", { timeout: 300_000 }, () => {
+  it("is retried, the order goes live, and the retry is in the ledger", async () => {
+    const world = fakeWorld({ internalOnFirstMark: true });
+    const gh = setupRepos();
+    const memory = openMemory(":memory:");
+    const { logger } = memoryLogger();
+    const ledger = createLedger(tmp("ledger-"));
+    const guard = createModelGuard({ memory, budgetUsd: 1 });
+    const fm = fakeModels();
+    const r = (purpose: string) => [routed(fm.model, { purpose, ledger, guard })];
+    const builder = async (req: BuilderRequest): Promise<BuilderResult> => {
+      mkdirSync(join(req.cwd, "src"), { recursive: true });
+      writeFileSync(join(req.cwd, "src", "product.ts"), PRODUCT);
+      writeFileSync(join(req.cwd, "src", "policy.ts"), POLICY(100));
+      return { ok: true, subtype: "success", text: "", cost_usd: 0, tokens_in: 1, tokens_out: 1, duration_ms: 1, num_turns: 1, session_id: null, model: "claude-sonnet-5-5" };
+    };
+    let orders: OrderFlow | undefined;
+    const ops = createHarnessOps({ memory, logger, guard, models: r("product_read"), client: (runId, productId) => orders?.appClient(productId, runId ?? undefined) });
+    const manager = createVersionManager({ ops, logger, memory });
+    const job = createFactoryJob({
+      memory, logger, ledger, connect: world.connect, repos: gh.repos, manager, builder,
+      models: { discovery: r("discovery"), examiner: r("examine"), analyse: r("analyse"), product: r("product_read"), change: r("change") },
+      conversationsDir: tmp("conv-"), holdoutDir: tmp("hold-"), recordsPath: join(tmp("rel-"), "records.jsonl"), gatesDir: tmp("gates-"),
+      tryAgainPausesMs: [10, 10],
+    });
+    orders = createOrderFlow({ memory, logger, buildJob: job, connect: world.connect });
+    try {
+      await orders.tools.submit_order({ order_id: "ord-mark", run_id: RUN, kind: "new_product", client_name: "Test Pantry", request_text: "Refunds.", virtual_now: "2026-12-18T08:00:00Z", world: { mcp_url: "https://world.fake/mcp", factory_token: FACTORY, app_token: APP, expires_at: new Date(Date.now() + 2 * 3600_000).toISOString() } }, { runId: RUN });
+      await orders.idle();
+      expect(await orders.tools.order_status({ order_id: "ord-mark" }, { runId: RUN })).toMatchObject({ state: "live", release: "1.0.0" });
+      expect(world.calls.filter((c) => c.tool === "mark_build_complete")).toHaveLength(2);
+      expect(ledger.read("ord-mark", "retries")).toEqual([expect.objectContaining({ kind: "world_call", what: "mark_build_complete", attempt: 1, outcome: "retrying" })]);
     } finally {
       await manager.stopAll();
     }

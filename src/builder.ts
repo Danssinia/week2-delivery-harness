@@ -33,6 +33,8 @@ export interface BuilderRequest {
   timeoutMs: number;
   /** Passed as --max-budget-usd when set. */
   maxBudgetUsd?: number;
+  /** Stops the build (e.g. the run ended): the process is killed and the result says `stopped`. */
+  signal?: AbortSignal;
 }
 
 export interface BuilderResult {
@@ -118,12 +120,29 @@ export function claudeCodeBuilder(opts: { bin?: string; model?: string } = {}): 
       let out = "";
       let err = "";
       let timedOut = false;
-      const child = spawn(bin, builderArgs(req, model), { cwd: req.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+      // Its own process group, so stopping it also stops every process it started (a child holding
+      // the output pipe open would otherwise keep the build "running").
+      const child = spawn(bin, builderArgs(req, model), { cwd: req.cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+      const killAll = (sig: NodeJS.Signals) => {
+        try {
+          if (child.pid) process.kill(-child.pid, sig);
+        } catch {
+          child.kill(sig);
+        }
+      };
       const timer = setTimeout(() => {
         timedOut = true;
-        child.kill("SIGTERM");
-        setTimeout(() => child.kill("SIGKILL"), 5_000).unref();
+        killAll("SIGTERM");
+        setTimeout(() => killAll("SIGKILL"), 5_000).unref();
       }, req.timeoutMs);
+      let stopped = false;
+      const onAbort = () => {
+        stopped = true;
+        killAll("SIGTERM");
+        setTimeout(() => killAll("SIGKILL"), 5_000).unref();
+      };
+      if (req.signal?.aborted) onAbort();
+      else req.signal?.addEventListener("abort", onAbort, { once: true });
       child.stdout.on("data", (b: Buffer) => (out += b.toString()));
       child.stderr.on("data", (b: Buffer) => (err += b.toString()));
       child.on("error", (e) => {
@@ -132,9 +151,11 @@ export function claudeCodeBuilder(opts: { bin?: string; model?: string } = {}): 
       });
       child.on("close", (code) => {
         clearTimeout(timer);
+        req.signal?.removeEventListener("abort", onAbort);
         const parsed = parseBuilderOutput(out, model);
         const wall_ms = Date.now() - t0;
         const duration_ms = parsed.duration_ms ?? wall_ms;
+        if (stopped) return resolve({ ...parsed, ok: false, subtype: "stopped", duration_ms, wall_ms, text: "stopped: the run ended" });
         if (timedOut) return resolve({ ...parsed, ok: false, subtype: "timeout", duration_ms, wall_ms, text: `stopped at the ${req.timeoutMs} ms limit. ${parsed.text}`.trim() });
         if (code !== 0 && parsed.subtype === "bad_output") return resolve({ ...parsed, duration_ms, wall_ms, text: `exit ${code}: ${err.slice(-1_500)}` });
         resolve({ ...parsed, duration_ms, wall_ms });

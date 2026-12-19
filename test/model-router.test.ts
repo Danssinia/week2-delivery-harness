@@ -269,7 +269,8 @@ describe("the weekly OpenRouter cap (all runs, from the ledger)", () => {
     const or = routed(openRouterModel({ apiKey: KEY, model: "openai/gpt-6-luna", fetch: f }), { purpose: "examine", ledger, guard, price: { inPerM: 0.1, outPerM: 0.5 }, maxOutTokens: 8192, weeklyCapUsd: 2.5, now: () => FRIDAY });
     const nv: ReaderModel = routed({ name: "nvidia/nemotron", provider: "nvidia", generate: async () => '{"ok":true}' }, { purpose: "examine", ledger, guard, now: () => FRIDAY });
     const r = await withCallContext({ run_id: "r-now", product_id: "p-now", ref: "S1" }, () => firstJson([or, nv], REQ));
-    expect(r).toEqual({ ok: true, value: { ok: true }, model: "nvidia/nemotron" });
+    expect(r).toMatchObject({ ok: true, value: { ok: true }, model: "nvidia/nemotron" });
+    expect(r.fellBack).toEqual([expect.stringMatching(/^openai\/gpt-6-luna: fallback: openrouter weekly cap \$2\.50 reached/)]);
     expect(calls).toHaveLength(0); // nothing was sent to OpenRouter
     const [capped, served] = ledger.read("p-now", "model-calls");
     expect(capped).toMatchObject({ provider: "openrouter", outcome: "weekly_cap", cost_usd: 0 });

@@ -245,6 +245,19 @@ export function isNetworkError(err: unknown): boolean {
   return /fetch failed|socket hang up|network ?error|request timed out|timed? ?out|ECONNRESET|ECONNREFUSED|ETIMEDOUT|terminated|other side closed|MCP error -32001/i.test(String(err));
 }
 
+/**
+ * The world said it failed on its side and to try again (2026-12-19: mark_build_complete answered
+ * `internal: the call failed; try again or ask an operator`, although it had recorded the release).
+ * Safe to repeat for idempotent factory calls: "A second call returns the first result".
+ */
+export function isTryAgain(err: unknown): boolean {
+  if (!(err instanceof WorldError)) return false;
+  return ["internal", "internal_error", "unavailable", "service_unavailable", "temporarily_unavailable", "timeout"].includes(err.code) || /try again/i.test(err.message);
+}
+
+/** Pauses between "try again" retries of an idempotent factory call (3 tries in all). */
+export const TRY_AGAIN_PAUSES_MS = [2_000, 5_000];
+
 /** Worth trying again with the same arguments: a 503 or a network failure. */
 export const isRetryable = (err: unknown): boolean => is503(err) || isNetworkError(err);
 

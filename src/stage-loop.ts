@@ -79,6 +79,8 @@ export interface StageLoopInput {
   samplesJson?: string;
   /** Evaluate refuses a build that does not read replies through harness/fields.ts (assumed fields in use). */
   requireFieldsHelper?: boolean;
+  /** Aborted when the run ends: no further attempt starts, and a running build is stopped. */
+  signal?: AbortSignal;
 }
 
 export interface BuildOutcome {
@@ -204,6 +206,10 @@ export async function runStageLoop(deps: StageLoopDeps, input: StageLoopInput): 
   // ── implement → evaluate (→ gate), with retries ──────────────────────────────────────────
   let feedback = input.extraInstructions ?? "";
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (input.signal?.aborted) {
+      logger.event("build_stopped_run_ended", { product_id: productId, version, attempt });
+      return { ok: false, sha: null, attempts: attempt, umbrellaIssue: umbrella, reason: "stopped: the run ended", ms: now() - t0, stageIds };
+    }
     const left = input.clock?.leftMs();
     if (left !== undefined && left < implementTimeoutMs + 2 * 60_000) {
       const reason = `not enough time for another build attempt (${Math.round(left / 1000)} s left)`;
@@ -214,7 +220,11 @@ export async function runStageLoop(deps: StageLoopDeps, input: StageLoopInput): 
     // implement
     const iId = ledger.reserveStage(productId);
     const prompt = implementPrompt(home, mold, version, feedback, attempt);
-    const r = await builder({ cwd: home.repo.dir, prompt, appendSystemPrompt: BUILDER_RULES, timeoutMs: implementTimeoutMs, maxBudgetUsd: input.builderBudgetUsd });
+    const r = await builder({ cwd: home.repo.dir, prompt, appendSystemPrompt: BUILDER_RULES, timeoutMs: implementTimeoutMs, maxBudgetUsd: input.builderBudgetUsd, signal: input.signal });
+    if (input.signal?.aborted) {
+      logger.event("build_stopped_run_ended", { product_id: productId, version, attempt });
+      return { ok: false, sha: null, attempts: attempt + 1, umbrellaIssue: umbrella, reason: "stopped: the run ended", ms: now() - t0, stageIds };
+    }
     const committed = await repos.commitWorkingCopy(home.repo, { title: `Implement v${version}${attempt ? ` (attempt ${attempt + 1})` : ""}`, issue: umbrella, runId, ledgerId: iId, stage: "implement" }, ["src"]);
     const costKind: CostKind = "estimate";
     ledger.stage({ ...base, stage: "implement", harness: "claude-code", model: r.model, tokens_in: r.tokens_in, tokens_out: r.tokens_out, cost_usd: r.cost_usd, cost_kind: costKind, ms: r.wall_ms ?? r.duration_ms, outcome: r.ok ? "ok" : r.subtype, commit: committed.changed ? committed.sha : null, issue: umbrella, attempt, note: `${r.num_turns} turns; claude ${r.duration_ms} ms; cost basis ${r.cost_basis ?? "unknown"}${committed.changed ? "" : "; no file changed"}${r.ok ? "" : `; ${r.text.slice(0, 200)}`}` }, iId);

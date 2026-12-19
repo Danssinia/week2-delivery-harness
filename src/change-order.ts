@@ -26,7 +26,7 @@ import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
 import type { BuildContext, OrderRecord, WorldAccess } from "./order-flow.js";
 import { runKey } from "./run-scope.js";
-import { createWorldClient, WorldError, type WorldClient, type WorldConnection } from "./world-client.js";
+import { createWorldClient, isTryAgain, TRY_AGAIN_PAUSES_MS, WorldError, type WorldClient, type WorldConnection } from "./world-client.js";
 
 /** DEFAULT: the guide's example version for a change. */
 export const CHANGE_VERSION = "1.1.0";
@@ -135,6 +135,7 @@ export async function reportChangeLive(o: {
   pauses?: number[];
   patience?: number;
   sleep?: (ms: number) => Promise<void>;
+  tryAgainPausesMs?: number[];
 }): Promise<Record<string, unknown>> {
   const { memory, logger, order } = o;
   const pauses = o.pauses ?? REPORT_PAUSES_MS;
@@ -143,12 +144,20 @@ export async function reportChangeLive(o: {
   const ids = { order_id: order.order_id, run_id: order.run_id, product_id: order.product_id };
   const started = Date.now();
   let reported: Record<string, unknown> | undefined;
+  let tryAgain = 0;
   for (let attempt = 1; !reported; attempt++) {
     try {
       reported = await o.world.call("report_change_live", { order_id: order.order_id, version: o.version, ...(o.commitSha ? { commit_sha: o.commitSha } : {}) }, { budgetMs: 60_000 });
     } catch (err) {
       const notComplete = err instanceof WorldError && err.code === "build_not_complete";
       const lost = !(err instanceof WorldError);
+      // "internal / try again": up to 3 tries in all, short waits (a repeat returns the first result).
+      if (err instanceof WorldError && !notComplete && isTryAgain(err) && ++tryAgain < 3) {
+        const wait = o.tryAgainPausesMs?.[tryAgain - 1] ?? TRY_AGAIN_PAUSES_MS[tryAgain - 1] ?? 5_000;
+        logger.event("change_report_retry", { ...ids, attempt, reason: `try again: ${err.code}`, pause_ms: wait });
+        await sleep(wait);
+        continue;
+      }
       if ((!notComplete && !lost) || Date.now() - started > patience) throw err;
       const pause = pauses[Math.min(attempt - 1, pauses.length - 1)] ?? 5_000;
       const marked = Boolean(memory.get(BUILD_MARKED, runKey(order.run_id, order.product_id)));

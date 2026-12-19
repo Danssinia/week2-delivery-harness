@@ -337,7 +337,7 @@ export async function runDiscovery(o: GenericDiscoveryOptions, input: DiscoveryI
       `${extra}\nReturn at most ${limit} questions.`,
     ].join("\n\n");
     const r = await withCallContext({ run_id: order.run_id, product_id: productId, ref, purpose: "discovery" }, () =>
-      firstJson<Planned>(models, { system: PLAN_SYSTEM, user, schema: QUESTIONS_SCHEMA }, { timeoutMs: modelTimeoutMs, check: isPlanned }),
+      firstJson<Planned>(models, { system: PLAN_SYSTEM, user, schema: QUESTIONS_SCHEMA }, { timeoutMs: modelTimeoutMs, check: isPlanned, allowEmpty: true }),
     );
     if (!r.ok) {
       logger.event("discovery_model_failed", { ...ids, step: source, reason: r.reason });
