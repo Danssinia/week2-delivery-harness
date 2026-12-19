@@ -21,6 +21,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { GitHubError, type GitHubApp } from "./github-app.js";
+import { retryGitHub, type GitHubRetryOptions } from "./github-retry.js";
 import type { Logger } from "./log.js";
 import type { Memory } from "./memory.js";
 
@@ -80,6 +81,8 @@ export interface ProductReposOptions {
   workdir?: string;
   /** The push URL for a repository. DEFAULT https://github.com/<full_name>.git (tests: a local bare repo). */
   remoteUrl?: (fullName: string) => string;
+  /** Network retry settings for git pushes (tests: no real waiting). */
+  retry?: GitHubRetryOptions;
 }
 
 export function createProductRepos(o: ProductReposOptions) {
@@ -94,8 +97,16 @@ export function createProductRepos(o: ProductReposOptions) {
       Object.assign(env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader", GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}` });
     }
     try {
-      const { stdout } = await run("git", args, { cwd: dir, env, maxBuffer: 16 * 1024 * 1024 });
-      return stdout.trim();
+      // A push or fetch that fails on the network is retried (a push of the same commit is safe to repeat).
+      const exec = async () => (await run("git", args, { cwd: dir, env, maxBuffer: 16 * 1024 * 1024 })).stdout.trim();
+      return withToken ? await retryGitHub(`git ${args[0]}`, async () => {
+        try {
+          return await exec();
+        } catch (err) {
+          const e = err as Error & { stderr?: string };
+          throw new Error(String(e.stderr ?? e.message));
+        }
+      }, { ...o.retry, onRetry: (r) => logger.event("github_retry", r) }) : await exec();
     } catch (err) {
       const e = err as Error & { stderr?: string };
       // argv holds no secret; stderr is trimmed and kept for the error.
@@ -108,13 +119,15 @@ export function createProductRepos(o: ProductReposOptions) {
     let meta = known;
     if (!meta) {
       try {
+        // After a network failure the first try may have created it: look before creating again.
+        const exists = async () => gh.api<{ full_name: string; html_url: string }>("GET", `/repos/${gh.org}/${name}`).catch((e) => (e instanceof GitHubError && e.status === 404 ? undefined : Promise.reject(e)));
         const r = await gh.api<{ full_name: string; html_url: string }>("POST", `/orgs/${gh.org}/repos`, {
           name,
           private: true,
           description: description.slice(0, 300),
           has_issues: true,
           auto_init: false,
-        });
+        }, exists);
         meta = { name, full_name: r.full_name, html_url: r.html_url };
         logger.event("product_repo_created", { repo: r.full_name });
       } catch (err) {
@@ -138,7 +151,10 @@ export function createProductRepos(o: ProductReposOptions) {
     const k = `${repo.full_name}#${key}`;
     const known = memory.get<number>("product_issue", k);
     if (known) return known;
-    const r = await gh.api<{ number: number }>("POST", `/repos/${repo.full_name}/issues`, { title: title.slice(0, 250), body: body.slice(0, 60_000) });
+    const t = title.slice(0, 250);
+    // After a network failure the first try may have opened it: look for an issue with that title first.
+    const existing = async () => (await gh.api<Array<{ number: number; title: string; pull_request?: unknown }>>("GET", `/repos/${repo.full_name}/issues?state=all&per_page=100`)).find((i) => i.title === t && !i.pull_request);
+    const r = await gh.api<{ number: number }>("POST", `/repos/${repo.full_name}/issues`, { title: t, body: body.slice(0, 60_000) }, existing);
     memory.put("product_issue", k, r.number);
     logger.event("product_issue_created", { repo: repo.full_name, key, number: r.number });
     return r.number;

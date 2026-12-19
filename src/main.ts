@@ -71,7 +71,7 @@ async function main() {
   const workdir = defaultWorkdir();
   const holdoutDir = defaultHoldoutDir();
   assertOutsideWorkdir(holdoutDir, workdir);
-  const repos = createProductRepos({ gh: gitHubAppFrom(gs), memory, logger, workdir });
+  const repos = createProductRepos({ gh: gitHubAppFrom(gs, { retry: { onRetry: (r) => logger.event("github_retry", r) } }), memory, logger, workdir });
 
   // The live app: version processes that ask the harness for everything outside their own logic.
   let orders: OrderFlow | undefined;

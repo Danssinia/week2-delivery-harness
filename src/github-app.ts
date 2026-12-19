@@ -45,11 +45,14 @@ export class GitHubError extends Error {
   }
 }
 
+import { retryGitHub, type GitHubRetryOptions } from "./github-retry.js";
+
 export interface GitHubApp {
   readonly org: string;
   /** An installation token (cached). Pass it only to `api` and to git's environment, never to output. */
   token(): Promise<string>;
-  api<T = any>(method: string, path: string, body?: unknown): Promise<T>;
+  /** `check` (for calls that create something): asked before each network retry whether the first try already did the work. */
+  api<T = any>(method: string, path: string, body?: unknown, check?: () => Promise<T | undefined>): Promise<T>;
   /** The bot's git identity: `<slug>[bot]` and its noreply address (GitHub shows commits as the App). */
   botIdentity(): Promise<{ name: string; email: string }>;
 }
@@ -63,6 +66,8 @@ export interface GitHubAppOptions {
   fetch?: typeof fetch;
   now?: () => number;
   apiBase?: string;
+  /** Network retry settings (tests: no real waiting). DEFAULT src/github-retry.ts */
+  retry?: GitHubRetryOptions;
 }
 
 const b64url = (d: string | Buffer) => Buffer.from(d).toString("base64url");
@@ -108,19 +113,21 @@ export function createGitHubApp(o: GitHubAppOptions): GitHubApp {
     return (text ? JSON.parse(text) : undefined) as T;
   }
 
-  async function token(): Promise<string> {
+  /** One try, no waiting: the callers below wrap it (so retries never nest and double the waiting). */
+  async function freshToken(): Promise<string> {
     if (cached && cached.expiresMs - now() > 5 * 60_000) return cached.token;
     const jwt = appJwt(o.appId, o.privateKey, now());
     const r = await call<{ token: string; expires_at: string }>("POST", `/app/installations/${o.installationId}/access_tokens`, jwt);
     cached = { token: r.token, expiresMs: Date.parse(r.expires_at) };
     return r.token;
   }
+  const token = () => retryGitHub("installation token", freshToken, o.retry);
 
   return {
     org: o.org,
     token,
-    async api<T>(method: string, path: string, body?: unknown) {
-      return call<T>(method, path, await token(), body);
+    async api<T>(method: string, path: string, body?: unknown, check?: () => Promise<T | undefined>) {
+      return retryGitHub(`${method} ${path}`, async () => call<T>(method, path, await freshToken(), body), { ...o.retry, check });
     },
     async botIdentity() {
       if (identity) return identity;
