@@ -88,6 +88,7 @@ export const TOPICS: Topic[] = [
   { id: "exceptions", area: "rules", question: "Which cases are exceptions to the usual rules?", roles: ["support", "ops"] },
   { id: "approvals", area: "approvals", question: "Which actions need a person's approval first, and above what amount?", roles: ["finance", "owner"] },
   { id: "handoff", area: "handoff", question: "Which requests should go to a person instead of the software?", roles: ["ops", "support", "owner"] },
+  { id: "channels", area: "handoff", question: "What are the exact names of the team channels or queues for approvals and hand-offs?", roles: ["ops", "support", "finance", "owner"] },
   { id: "replies", area: "replies", question: "How should replies to customers be written and signed?", roles: ["support"] },
   { id: "systems", area: "systems", question: "Which systems will the software use, and what errors should it expect?", roles: ["it"] },
   { id: "duplicates", area: "duplicates", question: "What should happen when the same request or event arrives twice?", roles: ["it", "finance"] },

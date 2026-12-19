@@ -148,7 +148,8 @@ describe("a discovery run", () => {
     expect(asks.every((a) => PEOPLE.some((p) => p.id === a.person))).toBe(true);
     expect(asks.every((a) => a.question.length <= MAX_QUESTION_CHARS)).toBe(true);
     expect(asks.some((a) => a.question.startsWith("How are substitutions"))).toBe(true);
-    expect(asks.some((a) => a.question === "Which approval channel is used?")).toBe(true);
+    // The checklist's "exact names of the channels" question now covers it; a near-duplicate follow-up is skipped.
+    expect(asks.some((a) => /channel/i.test(a.question))).toBe(true);
     expect(new Set(asks.map((a) => `${a.person}|${a.question}`)).size).toBe(asks.length);
 
     // The conversation file: one line per question, as asked.

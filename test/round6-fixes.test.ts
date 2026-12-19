@@ -69,3 +69,15 @@ describe("contradicting checks (Larkspur attempt 1: 300.00 and 299.99)", () => {
     expect(r.examined).toBe(ex);
   });
 });
+
+describe("generic fixes after Larkspur attempt 3: names and ids are never invented", () => {
+  it("the builder rules forbid invented channels and ids and make hand-off notes optional", async () => {
+    const { BUILDER_RULES } = await import("../src/stage-loop.js");
+    expect(BUILDER_RULES).toMatch(/do not invent a team-chat channel/);
+    expect(BUILDER_RULES).toMatch(/channel_unknown/);
+  });
+  it("discovery asks everyone responsible for hand-offs for the exact channel names", async () => {
+    const { TOPICS } = await import("../src/generic-discovery.js");
+    expect(TOPICS.find((t) => t.id === "channels")?.question).toMatch(/exact names/);
+  });
+});
