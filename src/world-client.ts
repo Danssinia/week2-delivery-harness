@@ -258,8 +258,18 @@ export function isTryAgain(err: unknown): boolean {
 /** Pauses between "try again" retries of an idempotent factory call (3 tries in all). */
 export const TRY_AGAIN_PAUSES_MS = [2_000, 5_000];
 
-/** Worth trying again with the same arguments: a 503 or a network failure. */
-export const isRetryable = (err: unknown): boolean => is503(err) || isNetworkError(err);
+/**
+ * The world's session sequence was out of step (Larkspur attempt 1, 2026-12-19: `policy_list` failed
+ * once with "expected_seq 6 but next_seq is 7", the read was not retried and the run had no policy
+ * pages). A fresh session and the same call fixes it; a changing call re-sends the same
+ * idempotency key, so one that did land is answered from its first result.
+ */
+export function isOrderingError(err: unknown): boolean {
+  return /expected_seq|next_seq|out of order|sequence mismatch|seq(uence)? (conflict|mismatch)/i.test(String((err as Error)?.message ?? err));
+}
+
+/** Worth trying again with the same arguments: a 503, a network failure or a sequence ordering error. */
+export const isRetryable = (err: unknown): boolean => is503(err) || isNetworkError(err) || isOrderingError(err);
 
 export interface WorldClientOptions {
   access: WorldAccess;
@@ -339,7 +349,9 @@ export function createWorldClient(opts: WorldClientOptions): WorldClient {
           const leftAfterPause = budget - (now() - started) - pause;
           if (isRetryable(err) && leftAfterPause > 1_000) {
             const network = !is503(err);
-            logger.event(network ? "world_retry_network" : "world_retry_503", { ...opts.context, role: access.role, tool, attempt: attempts, pause_ms: pause, ...(network ? { error: String(err).slice(0, 200) } : {}) });
+            const ordering = isOrderingError(err);
+            if (ordering) conn = undefined; // a session out of step: start a fresh one
+            logger.event(ordering ? "world_retry_ordering" : network ? "world_retry_network" : "world_retry_503", { ...opts.context, role: access.role, tool, attempt: attempts, pause_ms: pause, ...(network ? { error: String(err).slice(0, 200) } : {}) });
             opts.onRetry?.({ tool, attempt: attempts, wait_ms: pause, error: String(err).slice(0, 200) });
             if (!(err instanceof WorldError)) conn = undefined; // transport-level trouble: new session
             await new Promise((r) => setTimeout(r, pause));

@@ -174,7 +174,12 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
 
       // mark_build_complete with the repository and the commit (relay: no webhook_url, no endpoints).
       setState("deploying", { stage: "mark_build_complete", release: first.record.version });
-      const notes = first.kind === "fallback" ? `FALLBACK release: no build passed the hidden checks in time; every delivery goes to a person and no money moves. Gate ${first.record.gate}.` : `Built by the harness: ${first.attempts} build attempt(s), gate ${first.record.gate}.`;
+      const notes =
+        first.kind === "fallback"
+          ? `FALLBACK release: no build passed the hidden checks in time; every delivery goes to a person and no money moves. Gate ${first.record.gate}.`
+          : first.kind === "best-safe"
+            ? `Best safe build: ${first.attempts} build attempt(s); none passed every check, this one broke no safety rule. Gate ${first.record.gate}.`
+            : `Built by the harness: ${first.attempts} build attempt(s), gate ${first.record.gate}.`;
       const release = { product_id: productId, version: first.record.version, repo_url: first.record.repo_url, commit_sha: first.record.commit, notes };
       // Retried on a lost answer or an "internal / try again" answer, up to 3 tries: a second call
       // returns the first result. The order is marked failed only after the last try.
@@ -215,7 +220,7 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
         version: first.record.version,
         note: `phase limit ${phaseLimitMs ? `${phaseLimitMs / 1000} s (view)` : "not stated"}; samples ${ms("samples")} ms, discovery ${ms("discovery")} ms, examine ${ms("examine")} ms, implement ${ms("implement")} ms, evaluate ${ms("evaluate")} ms, gate ${ms("gate") + ms("gate-fallback")} ms; expires_at allowed ${Number.isFinite(window) && window > 0 ? `${Math.round(window / 1000)} s` : "no real limit"}`,
       });
-      setState("live", { stage: "shift", release: first.record.version, note: first.kind === "fallback" ? "FALLBACK release live" : `mark_build_complete seq ${String(marked.seq ?? "?")}` });
+      setState("live", { stage: "shift", release: first.record.version, note: first.kind === "fallback" ? "FALLBACK release live" : first.kind === "best-safe" ? `BEST SAFE release live; mark_build_complete seq ${String(marked.seq ?? "?")}` : `mark_build_complete seq ${String(marked.seq ?? "?")}` });
     } catch (err) {
       const note = err instanceof OutOfTime ? err.message : `build failed: ${String((err as Error).message ?? err).slice(0, 300)}`;
       logger.event("build_failed", { ...ids, error: String(err) });
@@ -282,6 +287,7 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
           contract: ctx.contract,
           assumedFields: ctx.assumedFields,
           signal: stop.signal,
+          clock: expiryClock(order, now, logger, order.order_id),
           implementTimeoutMs: o.implementTimeoutMs,
         },
       );

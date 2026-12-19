@@ -14,10 +14,12 @@
 import type { Ledger } from "./ledger.js";
 import type { Logger } from "./log.js";
 import { isMoneyTool } from "./runtime/harness-ops.js";
-import { isRetryable, MUTATING_TOOLS, WorldError } from "./world-client.js";
+import { isOrderingError, isRetryable, MUTATING_TOOLS, WorldError } from "./world-client.js";
 
 export const SETUP_RETRY_PAUSES_MS = [5_000, 15_000, 30_000];
 export const SETUP_ATTEMPT_TIMEOUT_MS = 30_000;
+/** Pause before retrying a sequence ordering error (expected_seq): a fresh session fixes it at once. */
+export const ORDERING_RETRY_PAUSE_MS = 500;
 
 export class NotReadOnly extends Error {}
 
@@ -54,10 +56,11 @@ export async function retryRead<T>(
       if (n > 1) o.ledger.retry({ run_id: o.runId, product_id: o.productId, kind: "setup_read", what, attempt: n, wait_ms: 0, error: "", outcome: "recovered" });
       return v;
     } catch (err) {
+      const ordering = isOrderingError(err);
       const worldSaidNo = err instanceof WorldError && !isRetryable(err);
-      const retryable = !worldSaidNo && (isRetryable(err) || /timed out/i.test(String(err)));
+      const retryable = ordering || (!worldSaidNo && (isRetryable(err) || /timed out/i.test(String(err))));
       const last = n > retries;
-      const wait = pauses[Math.min(n - 1, pauses.length - 1)] ?? 30_000;
+      const wait = ordering ? ORDERING_RETRY_PAUSE_MS : (pauses[Math.min(n - 1, pauses.length - 1)] ?? 30_000);
       o.ledger.retry({ run_id: o.runId, product_id: o.productId, kind: "setup_read", what, attempt: n, wait_ms: retryable && !last ? wait : 0, error: String((err as Error)?.message ?? err), outcome: retryable && !last ? "retrying" : "gave_up" });
       o.logger.event(retryable && !last ? "setup_retry" : "setup_gave_up", { run_id: o.runId, product_id: o.productId, what, attempt: n, wait_ms: wait, error: String((err as Error)?.message ?? err).slice(0, 200) });
       if (!retryable || last) throw err;

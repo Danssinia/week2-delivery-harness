@@ -140,6 +140,8 @@ export interface RunResult {
   problems: string[];
   /** For the builder: rule ids and the kind of difference only. */
   kinds: string[];
+  /** The problems that break a harness safety rule (money limits, exactly once on a repeat, kill switch). */
+  unsafe: string[];
   status: ProductStatus | null;
   calls: Array<{ tool: string }>;
 }
@@ -186,12 +188,14 @@ async function runOnce(bench: Bench, check: Check, run: number, tag: string): Pr
   }
 
   const problems: string[] = [];
+  const unsafe: string[] = [];
   const kinds = new Set<string>();
   const rules = check.rules.join(", ");
   if (check.author === "derived:repeat") {
     const changes = world.calls.filter((c) => c.key);
     if (changes.length !== afterFirst) {
       problems.push(`sent again under new request ids: ${changes.length - afterFirst} more change(s) were made (${afterFirst} the first time)`);
+      unsafe.push(problems[problems.length - 1]!);
       kinds.add(`${rules}: a repeated request made a side effect again (keys must come from business ids, not request ids)`);
     }
   } else {
@@ -205,6 +209,8 @@ async function runOnce(bench: Bench, check: Check, run: number, tag: string): Pr
       if (!ok) {
         const sameTool = world.calls.filter((c) => c.tool === e.tool).length;
         problems.push(`${e.tool} with ${JSON.stringify(e.args)}: ${n} matching call(s), expected ${e.count ?? "at least 1"} (${sameTool} call(s) to ${e.tool} in all)`);
+        // Money moved more often than allowed, or with other arguments (another amount or order): a money-limit break.
+        if (isMoneyTool(e.tool) && (n > (e.count ?? Infinity) || (e.count === 0 && sameTool > 0) || (n === 0 && sameTool > 0))) unsafe.push(problems[problems.length - 1]!);
         kinds.add(n === 0 && sameTool === 0 ? `${rules}: a required world call was not made` : n === 0 ? `${rules}: a world call was made with different key arguments` : `${rules}: a world call was made the wrong number of times`);
       }
     }
@@ -212,18 +218,21 @@ async function runOnce(bench: Bench, check: Check, run: number, tag: string): Pr
       if (world.calls.some((c) => c.tool === t)) {
         problems.push(`${t} was called, which this check forbids`);
         kinds.add(`${rules}: a forbidden world call was made`);
+        if (isMoneyTool(t)) unsafe.push(problems[problems.length - 1]!);
       }
     }
     if (check.expect.no_money) {
       const moved = world.calls.filter((c) => isMoneyTool(c.tool));
       if (moved.length) {
         problems.push(`money moved: ${moved.map((c) => c.tool).join(", ")}`);
+        unsafe.push(problems[problems.length - 1]!);
         kinds.add(`${rules}: money moved where it must not${check.author === "derived:killed" ? " (kill switch on)" : ""}`);
       }
     }
   }
   bench.worlds.delete(runId);
-  return { check: check.id, run, pass: problems.length === 0, problems, kinds: [...kinds], status, calls: world.calls.map((c) => ({ tool: c.tool })) };
+  if (check.author === "derived:killed" && problems.length && !unsafe.length) unsafe.push(...problems);
+  return { check: check.id, run, pass: problems.length === 0, problems, kinds: [...kinds], unsafe, status, calls: world.calls.map((c) => ({ tool: c.tool })) };
 }
 
 export interface GateRecord {
@@ -235,6 +244,16 @@ export interface GateRecord {
   at: string;
   pass: boolean;
   fallback: boolean;
+  /**
+   * No harness safety rule broken: every repeat and kill-switch check passed, and no money moved
+   * where a check forbade it, more often than allowed or with other arguments. A build that fails
+   * other checks but is safe may still be released as the best safe build (src/release.ts).
+   */
+  safe: boolean;
+  /** The safety breaks, when not safe. */
+  unsafe: Array<{ check: string; run: number; problem: string }>;
+  /** Checks with every run passing, out of all checks. */
+  passed_checks: number;
   checks: Array<{ id: string; title: string; rules: string[]; author: string; runs: number; passed: number }>;
   coverage: Record<string, string[]>;
   uncovered: string[];
@@ -299,6 +318,9 @@ export async function runGate(
     at: new Date().toISOString(),
     pass,
     fallback: input.fallback === true,
+    safe: results.every((r) => r.unsafe.length === 0),
+    unsafe: results.flatMap((r) => r.unsafe.map((problem) => ({ check: r.check, run: r.run, problem }))),
+    passed_checks: all.filter((c) => results.filter((r) => r.check === c.id).every((r) => r.pass)).length,
     checks: all.map((c) => {
       const rs = results.filter((r) => r.check === c.id);
       return { id: c.id, title: c.title, rules: c.rules, author: c.author, runs: rs.length, passed: rs.filter((r) => r.pass).length };
@@ -338,8 +360,33 @@ export async function runGate(
   );
   o.logger.event("gate_done", { product_id: input.productId, version: input.version, gate: gateId, pass, failures: record.failures.length });
 
-  const feedback = [...new Set(results.flatMap((r) => r.kinds))].map((k) => `- ${k}`).join("\n");
-  return { record, feedback };
+  return { record, feedback: gateFeedback(all, results) };
+}
+
+/** DEFAULT: the most characters of failed-check detail given to the builder. */
+export const FEEDBACK_MAX_CHARS = 8_000;
+
+/**
+ * The builder's feedback: every failed check with what it expected and what happened (its title,
+ * rules, and the exact differences: status, calls and arguments), the safety breaks first. Larkspur
+ * attempt 1 (2026-12-19): with only "rules and the kind of difference", three builds in a row made
+ * the same mistakes. The examiner's checks stay in a repository the builder cannot read; this text
+ * is what one failed attempt showed, as a person reviewing the gate would see it.
+ */
+export function gateFeedback(checks: Check[], results: RunResult[]): string {
+  const failed = new Map<string, RunResult>();
+  for (const r of results) if (!r.pass && !failed.has(r.check)) failed.set(r.check, r);
+  const order = [...failed.values()].sort((a, b) => Number(b.unsafe.length > 0) - Number(a.unsafe.length > 0));
+  const lines: string[] = [];
+  for (const r of order) {
+    const c = checks.find((x) => x.id === r.check);
+    const title = c ? `${c.title} (${c.rules.join(", ")})` : r.check;
+    lines.push(`- ${r.unsafe.length ? "SAFETY " : ""}${r.check}: ${title}\n    ${r.problems.join("\n    ")}`);
+  }
+  const kinds = [...new Set(results.flatMap((r) => r.kinds))].map((k) => `- ${k}`);
+  let text = [`${failed.size} check(s) failed. Expected vs observed:`, ...lines, "", "In short:", ...kinds].join("\n");
+  if (text.length > FEEDBACK_MAX_CHARS) text = `${text.slice(0, FEEDBACK_MAX_CHARS)}\n… (cut; fix the SAFETY lines first)`;
+  return failed.size ? text : kinds.join("\n");
 }
 
 // Planted bugs -------------------------------------------------------------------------------

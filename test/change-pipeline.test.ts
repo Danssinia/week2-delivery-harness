@@ -336,7 +336,7 @@ describe("a change order end to end", { timeout: 300_000 }, () => {
     }
   });
 
-  it("when no build passes: v1.0.0 stays live, nothing is reported, the ledger says why", async () => {
+  it("when no build passes every check but one is safe: that best safe build goes live and the ledger says so", async () => {
     // v2 "forgets" the VIP rule, so its check fails every time.
     const s = setup([{ "src/product.ts": PRODUCT(), "src/policy.ts": POLICY(100) }, { "src/product.ts": PRODUCT() }]);
     const key = `${RUN}/prod-c`;
@@ -346,10 +346,12 @@ describe("a change order end to end", { timeout: 300_000 }, () => {
         { ...s.deps, changeModels: [changeModel("vip")], reportLive: async (version, sha) => void s.reported.push({ version, sha }) },
         { home, mold: MOLD, checks, changeOrderId: "chg-3", changeText: "VIP-1 always gets a refund.", runId: RUN, productKey: key, liveVersion: "1.0.0", worldTools: TOOLS, holdoutDir, maxRetries: 0 },
       );
-      expect(out).toMatchObject({ ok: false, path: "none", record: null });
-      expect(s.reported).toEqual([]);
-      expect(s.manager.live(key)).toMatchObject({ version: "1.0.0" });
-      expect(s.deps.ledger.read("prod-c", "stages").at(-1)).toMatchObject({ stage: "change-live", outcome: "failed" });
+      expect(out).toMatchObject({ ok: true, bestSafe: true, record: { kind: "best-safe" } });
+      expect(s.reported).toHaveLength(1);
+      expect(s.manager.live(key)).toMatchObject({ version: "1.1.0" });
+      const stages = s.deps.ledger.read("prod-c", "stages");
+      expect(stages.some((x) => x.stage === "best-safe")).toBe(true);
+      expect(stages.at(-1)).toMatchObject({ stage: "change-live", outcome: "best_safe" });
     } finally {
       await s.manager.stopAll();
     }

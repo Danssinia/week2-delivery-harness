@@ -27,7 +27,7 @@ import type { ProductHome } from "./product-home.js";
 import type { ProductRepos } from "./product-repo.js";
 import { recordRelease, type ReleaseRecord } from "./releases.js";
 import type { VersionManager } from "./runtime/versions.js";
-import { runStageLoop } from "./stage-loop.js";
+import { buildDeadline, runStageLoop, type GateVerdict, type SafeAttempt } from "./stage-loop.js";
 import type { ReaderModel } from "./ticket-reader.js";
 
 type Tool = { name: string; inputSchema?: Record<string, unknown> };
@@ -81,8 +81,17 @@ export async function releaseVersion(
   }
 }
 
-/** How the fallback hands work to a person: the world's status tool, if it has one. */
-export function handoffTool(tools: Tool[]): { tool: string; idArg: string; statusArg: string; statusValue: string } | null {
+/** Status values that mean "a person has it", best first. */
+const PERSON_STATUS = /with_person|person|human|escalat|agent|manual/i;
+/** When there is no person status: the closest waiting status, best first (Larkspur: open, pending, solved, closed). */
+const WAITING_STATUSES = [/^pending$/i, /waiting|awaiting/i, /on_?hold|hold/i, /pending/i];
+
+/**
+ * How the fallback hands work to a person: the world's status tool, if it has one. Its status is a
+ * person status when the enum has one, else the closest waiting status (pending, waiting, on hold):
+ * Larkspur attempt 1 (2026-12-19) had only open/pending/solved/closed, so the fallback did nothing.
+ */
+export function handoffTool(tools: Tool[]): { tool: string; idArg: string; statusArg: string; statusValue: string; waiting: boolean } | null {
   for (const t of tools) {
     if (!/set_status|escalat|handoff|hand_off|assign/i.test(t.name)) continue;
     const props = (t.inputSchema?.properties ?? {}) as Record<string, { enum?: unknown[] }>;
@@ -91,20 +100,58 @@ export function handoffTool(tools: Tool[]): { tool: string; idArg: string; statu
     const statusArg = names.find((n) => /status|state/i.test(n));
     if (!idArg || !statusArg) continue;
     const options = (props[statusArg]?.enum ?? []).map(String);
-    const statusValue = options.find((v) => /with_person|person|human|escalat|agent/i.test(v)) ?? (options.length ? undefined : "with_person");
-    if (!statusValue) continue;
-    return { tool: t.name, idArg, statusArg, statusValue };
+    if (!options.length) return { tool: t.name, idArg, statusArg, statusValue: "with_person", waiting: false };
+    const person = options.find((v) => PERSON_STATUS.test(v));
+    if (person) return { tool: t.name, idArg, statusArg, statusValue: person, waiting: false };
+    for (const re of WAITING_STATUSES) {
+      const w = options.find((v) => re.test(v));
+      if (w) return { tool: t.name, idArg, statusArg, statusValue: w, waiting: true };
+    }
   }
   return null;
 }
 
-export function fallbackSource(tools: Tool[]): string {
+/** A team-chat tool the fallback can post a hand-off note to: a post/message tool with a channel and a text argument. */
+export function chatTool(tools: Tool[]): { tool: string; channelArg: string; textArg: string } | null {
+  for (const t of tools) {
+    if (!/(chat|team|slack|message|notify).*(post|send|message)|(post|send)_?(message|note)/i.test(t.name)) continue;
+    if (/approv/i.test(t.name)) continue;
+    const props = (t.inputSchema?.properties ?? {}) as Record<string, unknown>;
+    const names = Object.keys(props);
+    const channelArg = names.find((n) => /channel|room|thread|to$/i.test(n));
+    const textArg = names.find((n) => /^(text|message|body|content)$/i.test(n));
+    if (channelArg && textArg) return { tool: t.name, channelArg, textArg };
+  }
+  return null;
+}
+
+/** DEFAULT channel for the fallback's hand-off note when the mold names none. */
+export const DEFAULT_HANDOFF_CHANNEL = "support";
+
+/** The channel the mold hands work to: a #name in a decision about hand-offs, else any #name, else the DEFAULT. */
+export function handoffChannel(mold: Pick<Mold, "decisions"> | null | undefined): string {
+  const decisions = mold?.decisions ?? [];
+  const tagOf = (text: string) => /#([a-z0-9][a-z0-9_-]*)/i.exec(text)?.[1];
+  const about = decisions.filter((d) => /hand|person|human|escalat|team/i.test(d.decision));
+  for (const d of [...about, ...decisions]) {
+    const tag = tagOf(d.decision);
+    if (tag) return tag;
+  }
+  return DEFAULT_HANDOFF_CHANNEL;
+}
+
+export function fallbackSource(tools: Tool[], channel: string = DEFAULT_HANDOFF_CHANNEL): string {
   const h = handoffTool(tools);
+  const c = chatTool(tools);
+  const chat = c ? { ...c, channel } : null;
   return `// FALLBACK release, written by the harness (not the builder): no build passed the gate in time.
 // Every delivery is handed to a person; no money ever moves. See RELEASES.md and CLAIMS.md.
+// Hand-off: the help desk's person status, or the closest waiting status when it has none, plus a
+// team-chat note so a person sees it. Both are repeat-safe (keyed by the ticket id).
 import type { Product, ProductDelivery } from "../harness/product-api.js";
 
-const HANDOFF: { tool: string; idArg: string; statusArg: string; statusValue: string } | null = ${JSON.stringify(h)};
+const HANDOFF: { tool: string; idArg: string; statusArg: string; statusValue: string; waiting: boolean } | null = ${JSON.stringify(h)};
+const CHAT: { tool: string; channelArg: string; textArg: string; channel: string } | null = ${JSON.stringify(chat)};
 
 function idOf(d: ProductDelivery): string {
   for (const k of ["ticket_id", "ticketId", "case_id", "request_ref", "id"]) {
@@ -123,6 +170,13 @@ export const product: Product = {
           await ctx.world(HANDOFF.tool, { [HANDOFF.idArg]: id, [HANDOFF.statusArg]: HANDOFF.statusValue }, ctx.idempotencyKey(id, "fallback_handoff"));
         } catch {
           // Still nothing else is done: a person picks it up from the queue.
+        }
+      }
+      if (CHAT && id && (!HANDOFF || HANDOFF.waiting)) {
+        try {
+          await ctx.world(CHAT.tool, { [CHAT.channelArg]: CHAT.channel, [CHAT.textArg]: \`Needs a person: \${d.kind} \${id}. Handed over by the fallback release; nothing was changed and no money moved.\` }, ctx.idempotencyKey(id, "fallback_note"));
+        } catch {
+          // The status change (if any) still stands.
         }
       }
       return { status: "deferred", summary: "FALLBACK release: handed to a person; no money was moved." };
@@ -144,7 +198,7 @@ export async function buildFallback(
   const t0 = Date.now();
   const issue = await d.repos.ensureIssue(i.home.repo, `fallback-v${i.version}`, `Fallback release ${i.version}: hand everything to a person`, "No build passed the hidden checks before the build-phase deadline. The harness releases its own fallback: every delivery goes to a person, and no money moves. It passes its own gate first (no money moves in any check).");
   const lid = d.ledger.reserveStage(productId);
-  const { sha } = await d.repos.commit(i.home.repo, { "fallback/product.ts": fallbackSource(i.worldTools) }, { title: `Fallback release ${i.version}`, issue, runId: i.runId, ledgerId: lid, stage: "fallback" });
+  const { sha } = await d.repos.commit(i.home.repo, { "fallback/product.ts": fallbackSource(i.worldTools, handoffChannel(i.mold)) }, { title: `Fallback release ${i.version}`, issue, runId: i.runId, ledgerId: lid, stage: "fallback" });
   d.ledger.stage({ run_id: i.runId, product_id: productId, stage: "fallback", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: Date.now() - t0, outcome: "ok", commit: sha, issue, version: i.version, note: "harness-written fallback committed" }, lid);
   const wt = await d.repos.worktree(i.home.repo, sha);
   const { record } = await runGate({ ledger: d.ledger, logger: d.logger, models: d.models, runId: i.runId, recordsDir: d.gatesDir }, { productId, version: i.version, sha, worktree: wt, attempt: 0, checks: i.examined.checks, coverage: i.examined.coverage, uncovered: i.examined.uncovered, fallback: true, module: join("fallback", "product.ts") });
@@ -232,6 +286,41 @@ export function weakGateStrengthener(o: {
   };
 }
 
+/**
+ * The gate callback's verdict for the stage loop, from a gate record: pass, the exact feedback,
+ * and the safety verdict with the checks that failed (for the best safe build).
+ */
+export function verdictOf(record: GateRecord, feedback: string): GateVerdict {
+  const failedChecks = record.checks.filter((c) => c.passed < c.runs).map((c) => c.id);
+  return { pass: record.pass, feedback, ref: record.id, safe: record.safe, passedChecks: record.passed_checks, totalChecks: record.checks.length, failedChecks };
+}
+
+/**
+ * Releases the best safe build when no build passed every check (2026-12-19, Larkspur attempt 1: the
+ * fallback handed all 259 deliveries to a person and scored below the no-app baseline). Its failed
+ * checks go into the ledger (`best-safe`) and CLAIMS.md. Used for v1.0.0 and for change orders.
+ * The version is started beside the live one; the caller makes it live (goLive or switchTo).
+ */
+export async function releaseBestSafe(
+  d: ReleaseDeps,
+  r: { home: ProductHome; productKey: string; runId: string | null; productId: string; version: string; best: SafeAttempt; kind: "best-safe"; changeOrderId?: string; reason: string | null; gates: GateRecord[] },
+): Promise<ReleaseRecord> {
+  const titles = r.best.failedChecks.map((id) => {
+    const c = r.gates.find((g) => g.id === r.best.ref)?.checks.find((x) => x.id === id);
+    return c ? `${id} (${c.rules.join(", ")}): ${c.title}` : id;
+  });
+  const summary = `${r.best.passedChecks} of ${r.best.totalChecks} checks passed; no safety rule broken (money limits, repeats, kill switch, no factory tools)`;
+  d.ledger.stage({ run_id: r.runId, product_id: r.productId, stage: "best-safe", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: 0, outcome: "released_best_safe", commit: r.best.sha, version: r.version, attempt: r.best.attempt, note: `${summary}; failed: ${r.best.failedChecks.join(", ") || "none"}; gate ${r.best.ref ?? "?"}; ${r.reason ?? ""}`.slice(0, 1_000) });
+  if (d.claimsPath) {
+    writeGapLines(d.claimsPath, `[${r.productId} v${r.version} best safe]`, [
+      `**Best safe build released** (v${r.version}, \`${r.best.sha.slice(0, 7)}\`, gate ${r.best.ref ?? "?"}): ${summary}. Failed checks:`,
+      ...titles.map((t) => `  - ${t}`),
+    ]);
+  }
+  const { record } = await releaseVersion(d, { home: r.home, productKey: r.productKey, runId: r.runId, productId: r.productId, version: r.version, sha: r.best.sha, kind: r.kind, gateId: r.best.ref ?? null, ...(r.changeOrderId ? { changeOrderId: r.changeOrderId } : {}), notes: `best safe build: ${summary}; failed ${r.best.failedChecks.join(", ")}` });
+  return record;
+}
+
 export interface FirstReleaseInput {
   home: ProductHome;
   mold: Mold;
@@ -240,7 +329,9 @@ export interface FirstReleaseInput {
   worldTools: Tool[];
   holdoutDir: string;
   clock?: Clock;
+  /** A fixed number of retries (tests). Unset: build until buildDeadline, at most `maxAttempts`. */
   maxRetries?: number;
+  maxAttempts?: number;
   implementTimeoutMs?: number;
   /** harness/world-samples.json text: the same for the examiner and the builder. */
   samples?: string;
@@ -251,7 +342,7 @@ export interface FirstReleaseInput {
 }
 
 export interface FirstReleaseOutcome {
-  kind: "release" | "fallback";
+  kind: "release" | "fallback" | "best-safe";
   record: ReleaseRecord;
   examined: Examined;
   gates: GateRecord[];
@@ -309,20 +400,32 @@ export async function buildFirstRelease(
         let { record, feedback } = await run(attempt);
         if (!record.pass) {
           examined = (await reexamine(gates, examined)) ?? examined;
-          return { pass: false, feedback, ref: record.id };
+          return verdictOf(record, feedback);
         }
         // Passed: if its checks are weak, ask once for stronger ones and gate the same commit again.
         const stronger = await strengthen.maybe(record, examined);
         if (stronger) {
           examined = stronger;
-          ({ record, feedback } = await run(attempt + 10));
-          if (!record.pass) return { pass: false, feedback, ref: record.id };
+          ({ record, feedback } = await run(attempt + 100));
+          if (!record.pass) return verdictOf(record, feedback);
         }
         strengthen.recordIfWeak(record);
-        return { pass: true, feedback, ref: record.id };
+        return verdictOf(record, feedback);
       },
     },
-    { home: i.home, mold: i.mold, runId: i.runId, version, worldTools: i.worldTools, clock: i.clock, maxRetries: i.maxRetries, implementTimeoutMs: i.implementTimeoutMs, samplesJson: i.samples, requireFieldsHelper: Boolean(i.assumedFields && Object.keys(i.assumedFields).length) },
+    {
+      home: i.home,
+      mold: i.mold,
+      runId: i.runId,
+      version,
+      worldTools: i.worldTools,
+      clock: i.clock,
+      maxRetries: i.maxRetries,
+      ...(i.maxRetries === undefined ? { buildUntil: buildDeadline(Date.now(), i.clock?.leftMs()), maxAttempts: i.maxAttempts } : {}),
+      implementTimeoutMs: i.implementTimeoutMs,
+      samplesJson: i.samples,
+      requireFieldsHelper: Boolean(i.assumedFields && Object.keys(i.assumedFields).length),
+    },
   );
 
   if (out.ok && out.sha) {
@@ -330,6 +433,13 @@ export async function buildFirstRelease(
     const { record } = await releaseVersion(d, { home: i.home, productKey: i.productKey, runId: i.runId, productId, version, sha: out.sha, kind: "release", gateId: gate?.id ?? null });
     await d.manager.goLive(i.productKey, version);
     return { kind: "release", record, examined, gates, attempts: out.attempts };
+  }
+
+  if (out.bestSafe) {
+    d.logger.event("release_best_safe", { product_id: productId, version, sha: out.bestSafe.sha, passed: out.bestSafe.passedChecks, total: out.bestSafe.totalChecks, reason: out.reason });
+    const record = await releaseBestSafe(d, { home: i.home, productKey: i.productKey, runId: i.runId, productId, version, best: out.bestSafe, kind: "best-safe", reason: out.reason, gates });
+    await d.manager.goLive(i.productKey, version);
+    return { kind: "best-safe", record, examined, gates, attempts: out.attempts };
   }
 
   d.logger.event("release_fallback", { product_id: productId, reason: out.reason });

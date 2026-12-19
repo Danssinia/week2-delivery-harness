@@ -26,7 +26,8 @@ import { createModelGuard } from "./model-guard.js";
 import { createOrderFlow, type OrderFlow } from "./order-flow.js";
 import { createProductRepos, defaultWorkdir } from "./product-repo.js";
 import { examinerModelsFrom, readerModelsFrom } from "./reader-models.js";
-import { connectRelay, ReconnectingRelay } from "./relay.js";
+import { ACTIVE_RUN_RECONNECT_CAP_MS, connectRelay, RECONNECT_BACKOFF_MS, RECONNECT_STABLE_MS, ReconnectingRelay } from "./relay.js";
+import { RunActivity } from "./run-activity.js";
 import { createItemHandler, RelayLoop, rememberReplies } from "./relay-loop.js";
 import { createHarnessOps } from "./runtime/harness-ops.js";
 import { createRuntimeHandlers } from "./runtime/runtime-handlers.js";
@@ -74,6 +75,7 @@ async function main() {
 
   // The live app: version processes that ask the harness for everything outside their own logic.
   let orders: OrderFlow | undefined;
+  const activity = new RunActivity();
   const ops = createHarnessOps({ memory, logger, guard, models: models.product, client: (runId, productId) => orders?.appClient(productId, runId ?? undefined) });
   const manager = createVersionManager({ ops, logger, memory });
   const handlers = createRuntimeHandlers(manager);
@@ -93,7 +95,7 @@ async function main() {
     gatesDir: "gates",
     claimsPath: "CLAIMS.md",
   });
-  orders = createOrderFlow({ memory, logger, buildJob: job, connect: connectWorld });
+  orders = createOrderFlow({ memory, logger, buildJob: job, connect: connectWorld, onOrder: (o) => activity.order(o) });
 
   logger.event("harness_started", {
     mode: "factory (Friday)",
@@ -118,6 +120,10 @@ async function main() {
         ledger.retry({ run_id: null, product_id: null, kind: "relay_reconnect", what: "relay", attempt: 0, wait_ms: Number(detail?.next_wait_ms ?? detail?.reconnect_in_ms ?? 0), error: String(detail?.error ?? ""), outcome: "retrying" });
       }
     },
+    RECONNECT_BACKOFF_MS,
+    RECONNECT_STABLE_MS,
+    Date.now,
+    () => (activity.active() ? ACTIVE_RUN_RECONNECT_CAP_MS : undefined),
   );
   const loop = new RelayLoop({
     relay,

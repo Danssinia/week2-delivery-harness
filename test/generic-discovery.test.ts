@@ -191,7 +191,10 @@ describe("a discovery run", () => {
     const { dir, memory, ledger, logger } = setup();
     const { world, asks } = fakeWorld(answers);
     const out = await runDiscovery({ memory, logger, ledger, conversationsDir: dir, models: [] }, { order: order(), world, view: VIEW, clock: noLimit });
-    expect(asks.length).toBe(1 + topicQueue(PEOPLE.map((p) => ({ id: p.id, name: p.display_name, role: p.role, suggested: [] }))).length);
+    // Near-duplicates are skipped across ALL people now (the client sees one interview).
+    const queued = 1 + topicQueue(PEOPLE.map((p) => ({ id: p.id, name: p.display_name, role: p.role, suggested: [] }))).length;
+    expect(asks.length).toBeGreaterThan(5);
+    expect(asks.length).toBeLessThanOrEqual(queued);
     expect(out.mold.distilled).toBe(false);
     expect(out.mold.decisions.every((d) => d.default)).toBe(true);
     expect(out.mold.decisions.map((d) => d.area)).toEqual(REQUIRED_AREAS);

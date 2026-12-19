@@ -137,6 +137,12 @@ export async function connectRelay(url: URL, relayKey: string): Promise<RelayCon
  * 20 s still never hammers the server (at most 3 attempts a minute).
  */
 export const RECONNECT_BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 20_000];
+/**
+ * DEFAULT: while a run is active (an order arrived and its expires_at has not passed), no reconnect
+ * waits longer than this. Larkspur attempt 1 (2026-12-19) lost 47 deliveries to timeouts around two
+ * relay 502 outages, partly while the harness sat in a 20 s wait.
+ */
+export const ACTIVE_RUN_RECONNECT_CAP_MS = 5_000;
 /** DEFAULT: a connection must stay healthy this long before the wait goes back to the start. */
 export const RECONNECT_STABLE_MS = 30_000;
 
@@ -159,12 +165,20 @@ export class ReconnectingRelay implements RelayPort {
     private readonly backoffMs: number[] = RECONNECT_BACKOFF_MS,
     private readonly stableMs: number = RECONNECT_STABLE_MS,
     private readonly now: () => number = Date.now,
+    /** Upper bound on a reconnect wait right now (e.g. ACTIVE_RUN_RECONNECT_CAP_MS during a run), or undefined. */
+    private readonly capMs: () => number | undefined = () => undefined,
   ) {}
+
+  private wait(failures: number): number {
+    if (failures === 0) return 0;
+    const w = this.backoffMs[Math.min(failures, this.backoffMs.length) - 1] ?? 0;
+    const cap = this.capMs();
+    return cap === undefined ? w : Math.min(w, cap);
+  }
 
   private get(): Promise<RelayConnection> {
     if (!this.current) {
-      const delay =
-        this.failures === 0 ? 0 : (this.backoffMs[Math.min(this.failures, this.backoffMs.length) - 1] ?? 0);
+      const delay = this.wait(this.failures);
       const p = (async () => {
         if (delay > 0) await new Promise((r) => setTimeout(r, delay));
         return this.connect();
@@ -186,7 +200,7 @@ export class ReconnectingRelay implements RelayPort {
   }
 
   private nextWait() {
-    return this.backoffMs[Math.min(this.failures, this.backoffMs.length) - 1] ?? 0;
+    return this.wait(this.failures);
   }
 
   private async use<T>(fn: (c: RelayConnection) => Promise<T>): Promise<T> {

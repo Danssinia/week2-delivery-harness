@@ -22,6 +22,7 @@
  *   5. if nothing passes: v1.0.0 stays live, nothing is reported live, and the ledger says why.
  * A timeline (received → mold v2 → built → gated → switched → reported) goes into the ledger.
  */
+import type { Clock } from "./build-job.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { BuilderRunner } from "./builder.js";
@@ -36,9 +37,9 @@ import { withCallContext } from "./model-router.js";
 import { AREAS, renderMold, type Area, type Decision, type Mold } from "./mold.js";
 import { issuesFromMold } from "./mold-issues.js";
 import type { ProductHome } from "./product-home.js";
-import { publishChecks, releaseVersion, suspectReexaminer, weakGateStrengthener, type ReleaseDeps } from "./release.js";
+import { publishChecks, releaseBestSafe, releaseVersion, suspectReexaminer, verdictOf, weakGateStrengthener, type ReleaseDeps } from "./release.js";
 import type { ReleaseRecord } from "./releases.js";
-import { runStageLoop } from "./stage-loop.js";
+import { buildDeadline, runStageLoop, type SafeAttempt } from "./stage-loop.js";
 import type { ReaderModel } from "./ticket-reader.js";
 
 type Tool = { name: string; inputSchema?: Record<string, unknown> };
@@ -180,7 +181,11 @@ export interface ChangeInput {
   worldTools: Tool[];
   holdoutDir: string;
   receivedAt?: number;
+  /** Time left to expires_at; sets the build window (buildDeadline). */
+  clock?: Clock;
+  /** A fixed number of retries (tests). Unset: build until buildDeadline, at most `maxAttempts`. */
   maxRetries?: number;
+  maxAttempts?: number;
   implementTimeoutMs?: number;
   /** harness/world-samples.json text (the same the examiner and builder got for v1). */
   samples?: string;
@@ -201,6 +206,8 @@ export interface ChangeOutcome {
   gates: GateRecord[];
   timeline: Record<string, number>;
   reason: string | null;
+  /** Released as the best safe build: no build passed every check (failed checks in the ledger and CLAIMS.md). */
+  bestSafe?: boolean;
 }
 
 export function nextMinor(v: string): string {
@@ -297,7 +304,7 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
     const stronger = await strengthen.maybe(g.record, examined);
     if (stronger) {
       examined = stronger;
-      g = await run(attempt + 10);
+      g = await run(attempt + 100);
       if (!g.record.pass) return g;
     }
     strengthen.recordIfWeak(g.record);
@@ -309,6 +316,7 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
   // 3a. the fast path: only numbers changed, and policy.ts takes the edit.
   let sha: string | null = null;
   let path: ChangeOutcome["path"] = "none";
+  let fastSafe: SafeAttempt | undefined;
   const edits = applied.added.length || applied.removed.length ? null : applied.changed.map((id) => {
     const pairs = numbersOnlyChange(i.mold.decisions.find((x) => x.id === id)!.decision, v2.decisions.find((x) => x.id === id)!.decision);
     return pairs ? pairs.map((p) => ({ decision: id, ...p })) : null;
@@ -328,10 +336,15 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
       const c = await d.repos.commitWorkingCopy(i.home.repo, { title: `Apply change order ${i.changeOrderId} to src/policy.ts (fast path)`, issue, runId: i.runId, ledgerId: fId, stage: "implement" }, ["src/policy.ts"]);
       d.ledger.stage({ ...base, stage: "implement", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: Date.now() - fT0, outcome: "ok", commit: c.sha, issue, attempt: 0, note: `fast path: ${edits.flat().map((e) => `${e!.decision} ${e!.from}→${e!.to}`).join(", ")}` }, fId);
       const ev = await evaluateProduct({ repoDir: i.home.repo.dir, evalDir: join(dirname(i.home.repo.dir), "eval"), mold: v2 });
-      if (ev.ok && (await gate(c.sha, 0)).record.pass) {
+      const fg = ev.ok ? await gate(c.sha, 0) : null;
+      if (fg?.record.pass) {
         sha = c.sha;
         path = "fast";
-      } else d.logger.event("change_fast_path_failed", { product_id: productId, version, evaluate: ev.problems.slice(0, 3) });
+      } else {
+        const v = fg ? verdictOf(fg.record, fg.feedback) : null;
+        if (v?.safe && v.passedChecks !== undefined) fastSafe = { sha: c.sha, attempt: 0, passedChecks: v.passedChecks, totalChecks: v.totalChecks ?? 0, failedChecks: v.failedChecks ?? [], ref: v.ref };
+        d.logger.event("change_fast_path_failed", { product_id: productId, version, evaluate: ev.problems.slice(0, 3), safe: Boolean(fastSafe) });
+      }
     } else d.logger.event("change_fast_path_skipped", { product_id: productId, version, note: "src/policy.ts could not take the edit" });
   }
 
@@ -339,7 +352,7 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
   if (!sha && i.signal?.aborted) return stopped("before the full build");
   if (!sha) {
     const out = await runStageLoop(
-      { ledger: d.ledger, repos: d.repos, logger: d.logger, models: d.analyseModels, builder: d.builder, gate: async ({ sha: s, attempt }) => { const g = await gate(s, attempt + 1); return { pass: g.record.pass, feedback: g.feedback, ref: g.record.id }; } },
+      { ledger: d.ledger, repos: d.repos, logger: d.logger, models: d.analyseModels, builder: d.builder, gate: async ({ sha: s, attempt }) => { const g = await gate(s, attempt + 1); return verdictOf(g.record, g.feedback); } },
       {
         home: { ...i.home, issues: (await Promise.all(issuesFromMold(v2).filter((p) => p.decisions.some((x) => touched.includes(x))).map(async (p) => ({ key: p.key, number: await d.repos.ensureIssue(i.home.repo, p.key, p.title, p.body), title: p.title, decisions: p.decisions })))) },
         mold: v2,
@@ -347,6 +360,8 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
         version,
         worldTools: i.worldTools,
         maxRetries: i.maxRetries,
+        ...(i.maxRetries === undefined ? { buildUntil: buildDeadline(Date.now(), i.clock?.leftMs()), maxAttempts: i.maxAttempts } : {}),
+        clock: i.clock,
         implementTimeoutMs: i.implementTimeoutMs,
         samplesJson: i.samples,
         signal: i.signal,
@@ -354,11 +369,19 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
         extraInstructions: `This is change order ${i.changeOrderId}. Change only what it needs; keep every other decision working.\nThe change order: "${i.changeText}"\nChanged decisions: ${applied.changed.join(", ") || "none"}. New: ${applied.added.join(", ") || "none"}. Removed: ${applied.removed.join(", ") || "none"}.`,
       },
     );
+    const share = (x: SafeAttempt) => (x.totalChecks ? x.passedChecks / x.totalChecks : 0);
+    const best = [out.bestSafe, fastSafe].filter((x): x is SafeAttempt => Boolean(x)).sort((a, b) => share(b) - share(a))[0];
     if (out.ok && out.sha) {
       sha = out.sha;
       path = "full";
     } else if (i.signal?.aborted) {
       return stopped("during the full build");
+    } else if (best) {
+      // No build passed every check: ship the best one that broke no safety rule (not the old version).
+      d.logger.event("change_best_safe", { product_id: productId, version, sha: best.sha, passed: best.passedChecks, total: best.totalChecks, reason: out.reason });
+      timeline.gated_ms = at();
+      const record = await releaseBestSafe(d, { home: i.home, productKey: i.productKey, runId: i.runId, productId, version, best, kind: "best-safe", changeOrderId: i.changeOrderId, reason: out.reason, gates });
+      return await goLiveAndReport(best.sha, best === fastSafe ? "fast" : "full", record, true);
     } else {
       timeline.failed_ms = at();
       d.ledger.stage({ ...base, stage: "change-live", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: at(), outcome: "failed", issue, note: `${i.liveVersion} stays live: ${out.reason ?? "no attempt passed"}` });
@@ -372,12 +395,16 @@ export async function runChangeOrder(d: ChangeDeps, i: ChangeInput): Promise<Cha
   // 4. release beside the live version, switch, report.
   const passed = [...gates].reverse().find((g) => g.sha === sha && g.pass) ?? null;
   const { record } = await releaseVersion(d, { home: i.home, productKey: i.productKey, runId: i.runId, productId, version, sha, kind: "change", gateId: passed?.id ?? null, changeOrderId: i.changeOrderId });
-  const sw = await d.manager.switchTo(i.productKey, version);
-  timeline.switched_ms = at();
-  await d.reportLive(version, sha);
-  timeline.reported_ms = at();
-  void sw.drained.then((r) => d.logger.event("change_old_version_drained", { product_id: productId, from: sw.from, ...r }));
-  d.ledger.stage({ ...base, stage: "change-live", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: timeline.reported_ms, outcome: "ok", commit: sha, issue, note: `${path} path; ${sw.from} → ${version}; timeline ms: ${Object.entries(timeline).map(([k, v]) => `${k}=${v}`).join(" ")}` });
-  d.logger.event("change_live", { product_id: productId, version, path, timeline });
-  return { ok: true, version, path, mold: v2, record, gates, timeline, reason: null };
+  return await goLiveAndReport(sha, path, record, false);
+
+  async function goLiveAndReport(liveSha: string, via: ChangeOutcome["path"], rec: ReleaseRecord, bestSafe: boolean): Promise<ChangeOutcome> {
+    const sw = await d.manager.switchTo(i.productKey, version);
+    timeline.switched_ms = at();
+    await d.reportLive(version, liveSha);
+    timeline.reported_ms = at();
+    void sw.drained.then((r) => d.logger.event("change_old_version_drained", { product_id: productId, from: sw.from, ...r }));
+    d.ledger.stage({ ...base, stage: "change-live", harness: "harness", model: "none", tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_kind: "free", ms: timeline.reported_ms, outcome: bestSafe ? "best_safe" : "ok", commit: liveSha, issue, note: `${bestSafe ? "BEST SAFE build; " : ""}${via} path; ${sw.from} → ${version}; timeline ms: ${Object.entries(timeline).map(([k, v]) => `${k}=${v}`).join(" ")}` });
+    d.logger.event("change_live", { product_id: productId, version, path: via, best_safe: bestSafe, timeline });
+    return { ok: true, version, path: via, mold: v2, record: rec, gates, timeline, reason: null, ...(bestSafe ? { bestSafe: true } : {}) };
+  }
 }

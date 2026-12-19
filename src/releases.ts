@@ -21,7 +21,8 @@ export interface ReleaseRecord {
   commit: string;
   tag: string | null;
   run_id: string | null;
-  kind: "release" | "change" | "fallback";
+  /** best-safe: no build passed every check; the one with the most passing that broke no safety rule. */
+  kind: "release" | "change" | "fallback" | "best-safe";
   made_at: string;
   /** The gate record that allowed it (piece 6), when there is one. */
   gate: string | null;
@@ -58,7 +59,7 @@ export function renderReleasesMd(records: ReleaseRecord[]): string {
     "|---|---|---|---|---|---|---|---|",
   ];
   for (const r of records) {
-    const kind = r.kind === "fallback" ? "**FALLBACK** (hand everything to a person)" : r.kind;
+    const kind = r.kind === "fallback" ? "**FALLBACK** (hand everything to a person)" : r.kind === "best-safe" ? "**BEST SAFE** (failed some checks; broke no safety rule)" : r.kind;
     lines.push(
       `| [${r.repo}](${r.repo_url}) | ${r.version} | ${kind} | [\`${r.commit.slice(0, 7)}\`](${r.repo_url}/commit/${r.commit}) | ${r.made_at} | \`${r.run_id ?? "none"}\` | ${r.gate ?? "—"} | ${(r.notes ?? "").replace(/\|/g, "\\|")} |`,
     );

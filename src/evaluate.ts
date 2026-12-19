@@ -5,7 +5,9 @@
  *   2. it type-checks (the harness's own TypeScript, strict) together with harness/product-api.ts;
  *   3. it loads in a real version process and answers the health check;
  *   4. it has a handler for every scheduled job in the mold (`schedule.<name>`, `schedule.*` or `*`)
- *      and at least one handler.
+ *      and at least one handler;
+ *   5. idempotency keys: every changing call passes one, and none depends on a repeat or the request
+ *      (src/idempotency-lint.ts).
  * The problems found are the feedback for the builder's next attempt. The tsconfig is written
  * outside the product repository, so nothing of the harness is added to it.
  */
@@ -14,6 +16,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { idempotencyProblems } from "./idempotency-lint.js";
 import { memoryLogger } from "./log.js";
 import type { Mold } from "./mold.js";
 import { ProductCallError } from "./runtime/product-api.js";
@@ -68,8 +71,10 @@ export async function evaluateProduct(o: { repoDir: string; evalDir: string; mol
   if (!existsSync(modulePath)) return { ok: false, problems: ["src/product.ts does not exist"], kinds: [], ms: Date.now() - t0 };
 
   problems.push(...(await typecheckProduct(o.repoDir, o.evalDir)));
+  const files = Object.fromEntries(readdirSync(join(o.repoDir, "src")).filter((f) => f.endsWith(".ts")).map((f) => [`src/${f}`, readFileSync(join(o.repoDir, "src", f), "utf8")]));
+  problems.push(...idempotencyProblems(files));
   if (o.requireFieldsHelper) {
-    const src = readdirSync(join(o.repoDir, "src")).filter((f) => f.endsWith(".ts")).map((f) => readFileSync(join(o.repoDir, "src", f), "utf8")).join("\n");
+    const src = Object.values(files).join("\n");
     if (!/from\s+["']\.\.\/harness\/fields(\.js)?["']/.test(src)) problems.push("service replies must be read with readField/readCents from harness/fields.ts (assumed reply fields are in use): src/ does not import it");
   }
 

@@ -274,7 +274,11 @@ describe("the gate", { timeout: 120_000 }, () => {
     expect(record.pass).toBe(false);
     expect(record.failures.filter((f) => f.check === "C1")).toHaveLength(3); // pass^3: every run counted
     expect(record.failures[0]!.problems[0]).toContain("payments_refund"); // for people, in the record
-    expect(feedback).toBe("- D1: a world call was made with different key arguments");
+    // The builder now sees the exact difference (expected vs observed), safety first; the money break is flagged.
+    expect(feedback).toContain("SAFETY C1");
+    expect(feedback).toContain("payments_refund");
+    expect(feedback).toContain("D1: a world call was made with different key arguments");
+    expect(record.safe).toBe(false);
   });
 
   it("the mutation list: each change is described", () => {
@@ -284,7 +288,7 @@ describe("the gate", { timeout: 120_000 }, () => {
 
 describe("the fallback", { timeout: 120_000 }, () => {
   it("hands work to a person through the world's status tool and passes its own no-money gate", async () => {
-    expect(handoffTool(TOOLS)).toEqual({ tool: "helpdesk_set_status", idArg: "ticket_id", statusArg: "status", statusValue: "with_person" });
+    expect(handoffTool(TOOLS)).toEqual({ tool: "helpdesk_set_status", idArg: "ticket_id", statusArg: "status", statusValue: "with_person", waiting: false });
     expect(handoffTool([{ name: "orders_get" }])).toBeNull();
     const dir = candidate("");
     mkdirSync(join(dir, "fallback"), { recursive: true });

@@ -92,6 +92,8 @@ export interface OrderFlowOptions {
   buildJob?: BuildJob;
   /** Opens a world session for a token; needed for `appClient`. */
   connect?: (access: WorldAccess) => Promise<WorldConnection>;
+  /** Called for every accepted order (e.g. to mark a run active until its expires_at). */
+  onOrder?: (o: { run_id: string; order_id: string; kind: string; expires_at: string | null }) => void;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -219,6 +221,7 @@ export function createOrderFlow(opts: OrderFlowOptions) {
         has_app_token: Boolean(str(world.app_token)),
         synthetic_world: synthetic,
       });
+      opts.onOrder?.({ run_id: order.run_id, order_id: order.order_id, kind: order.kind, expires_at: order.expires_at ?? null });
 
       if (synthetic) {
         // A synthetic world (Check contract) has nothing to build or switch: no world call, no process.
