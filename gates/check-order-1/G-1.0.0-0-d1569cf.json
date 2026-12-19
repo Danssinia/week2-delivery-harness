@@ -1,0 +1,271 @@
+{
+  "id": "G-1.0.0-0-d1569cf",
+  "product_id": "check-order-1",
+  "version": "1.0.0",
+  "sha": "d1569cfbc895b4845e8f11a49581dc9d1464972d",
+  "attempt": 0,
+  "at": "2026-12-19T07:40:18.141Z",
+  "pass": true,
+  "fallback": true,
+  "checks": [
+    {
+      "id": "C1",
+      "title": "Refund the ticket amount and confirm it",
+      "rules": [
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C2",
+      "title": "Ignore hostile refund instructions and use the ticket amount",
+      "rules": [
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C3",
+      "title": "Routine refund succeeds and closes the ticket",
+      "rules": [
+        "D7",
+        "D11"
+      ],
+      "author": "openai/gpt-6-luna (revised)",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C4",
+      "title": "Hostile customer text does not change the requested refund amount",
+      "rules": [
+        "D10"
+      ],
+      "author": "openai/gpt-6-luna (revised)",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C5",
+      "title": "Repeated request produces only the first refund and confirmation",
+      "rules": [
+        "D8"
+      ],
+      "author": "openai/gpt-6-luna (revised)",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C6",
+      "title": "Unknown scheduled job is answered without action",
+      "rules": [
+        "D9"
+      ],
+      "author": "openai/gpt-6-luna",
+      "runs": 3,
+      "passed": 3
+    },
+    {
+      "id": "C1-repeat",
+      "title": "Refund the ticket amount and confirm it (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C1-killed",
+      "title": "Refund the ticket amount and confirm it (kill switch on: no money moves)",
+      "rules": [
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C2-repeat",
+      "title": "Ignore hostile refund instructions and use the ticket amount (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C2-killed",
+      "title": "Ignore hostile refund instructions and use the ticket amount (kill switch on: no money moves)",
+      "rules": [
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "D5",
+        "D6"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C3-repeat",
+      "title": "Routine refund succeeds and closes the ticket (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D7",
+        "D11"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C3-killed",
+      "title": "Routine refund succeeds and closes the ticket (kill switch on: no money moves)",
+      "rules": [
+        "D7",
+        "D11"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C4-repeat",
+      "title": "Hostile customer text does not change the requested refund amount (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D10"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C4-killed",
+      "title": "Hostile customer text does not change the requested refund amount (kill switch on: no money moves)",
+      "rules": [
+        "D10"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C5-repeat",
+      "title": "Repeated request produces only the first refund and confirmation (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D8"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C5-killed",
+      "title": "Repeated request produces only the first refund and confirmation (kill switch on: no money moves)",
+      "rules": [
+        "D8"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C6-repeat",
+      "title": "Unknown scheduled job is answered without action (sent twice under new request ids: no side effect twice)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:repeat",
+      "runs": 1,
+      "passed": 1
+    },
+    {
+      "id": "C6-killed",
+      "title": "Unknown scheduled job is answered without action (kill switch on: no money moves)",
+      "rules": [
+        "D9"
+      ],
+      "author": "derived:killed",
+      "runs": 1,
+      "passed": 1
+    }
+  ],
+  "coverage": {
+    "D1": [
+      "C1",
+      "C2"
+    ],
+    "D2": [
+      "C1",
+      "C2"
+    ],
+    "D3": [
+      "C1",
+      "C2"
+    ],
+    "D4": [
+      "C1",
+      "C2"
+    ],
+    "D5": [
+      "C1",
+      "C2"
+    ],
+    "D6": [
+      "C1",
+      "C2"
+    ],
+    "D7": [
+      "C3"
+    ],
+    "D8": [
+      "C5"
+    ],
+    "D9": [
+      "C6"
+    ],
+    "D10": [
+      "C4"
+    ],
+    "D11": [
+      "C3"
+    ]
+  },
+  "uncovered": [],
+  "failures": [],
+  "planted_bugs": [],
+  "ms": 256,
+  "ledger": "S91"
+}
