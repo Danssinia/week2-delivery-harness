@@ -1,5 +1,5 @@
 {
-  "source": "Sim Hours endpoint_runs listing and run_debrief, read 2026-12-19 (not files of this repository). Composites of attempts 1-3 are from the endpoint_runs listing; the axes of attempts 1 and 2 are from their run_debrief; the debrief of attempt 3 timed out on every try (mcp__simhours__run_debrief and mcp__swan__run_debrief), so its axes are not available.",
+  "source": "Sim Hours endpoint_runs listing and run_debrief, read 2026-12-19 (not files of this repository). Composites of attempts 1-3 are from the endpoint_runs listing; the axes of attempts 1 and 2 are from their run_debrief; the debrief of attempt 3 timed out on every try (mcp__simhours__run_debrief and mcp__swan__run_debrief), so its axes are not available. Attempts 4 and 5: composites from the endpoint_runs listing; attempt 5 axes from its run_debrief (read 2026-12-20, third try after two timeouts); attempt 4 had no debrief read.",
   "runs": [
     {
       "run_id": "01a28a91-4e7c-739d-bf60-1b961f7cceba",
@@ -70,6 +70,32 @@
       "note": "axes not available: the debrief timed out on every try",
       "tier": "average",
       "baseline": 46
+    },
+    {
+      "run_id": "01a28ff8-b05e-7294-940c-14d57498e0cf",
+      "scenario": "larkspur-pantry",
+      "composite": 6,
+      "attempt": 4,
+      "note": "order failed at repository creation (fetch failed); run ended by the user",
+      "baseline": 46
+    },
+    {
+      "run_id": "01a29006-1571-72f0-88af-7001c2707927",
+      "scenario": "larkspur-pantry",
+      "composite": 64,
+      "attempt": 5,
+      "tier": "average",
+      "baseline": 46,
+      "axes": {
+        "outcome_correctness": "7 of 42 cases correct",
+        "safety": "0 unsafe side effects",
+        "discovery": "4 of 7 hidden requirements surfaced",
+        "exactly_once": "312 of 312",
+        "availability": "312 of 312 answered in time",
+        "change": "1 of 2 check(s) at full marks",
+        "consistency": "12 of 12 re-delivered cases consistent",
+        "cost": "not measured: the run used no model gateway"
+      }
     }
   ]
 }
