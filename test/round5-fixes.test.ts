@@ -26,7 +26,7 @@ describe("fix 3: fallback hand-off", () => {
   });
   it("takes the channel from the mold's hand-off decision", () => {
     expect(handoffChannel({ decisions: [{ decision: "Hand-offs to a person go to #care-team." }] } as never)).toBe("care-team");
-    expect(handoffChannel({ decisions: [] } as never)).toBe("support");
+    expect(handoffChannel({ decisions: [] } as never)).toBeNull();
   });
 });
 

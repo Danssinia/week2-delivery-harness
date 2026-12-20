@@ -44,6 +44,7 @@ import { assumeReplyFields, bound, collectWorldSamples, probeReadOnly, refreshNo
 import { join } from "node:path";
 import { rememberWorldTools } from "./world-tools.js";
 import { retryRead } from "./setup-retry.js";
+import { moldChannels, type ChannelBook } from "./runtime/harness-ops.js";
 import { briefText, contractFrom, type DeliveryContract } from "./delivery-contract.js";
 
 /** What a change order needs from the first build, kept per run and product. */
@@ -60,6 +61,8 @@ export interface ProductContext {
 }
 
 export interface FactoryJobOptions {
+  /** Channel names a team-chat post may go to; discovery adds the mold's. */
+  channels?: ChannelBook;
   memory: Memory;
   logger: Logger;
   ledger: Ledger;
@@ -146,6 +149,9 @@ export function createFactoryJob(o: FactoryJobOptions): BuildJob {
         { memory, logger, ledger, conversationsDir: o.conversationsDir, models: o.models.discovery },
         { order, world, view, clock, tools: tools.map((t) => t.name), policyPages: samples.policy_pages },
       );
+
+      // Only these channel names (and ones the world shows) may be posted to.
+      o.channels?.add(order.run_id, moldChannels(disc.mold));
 
       // The shared delivery contract (brief + the mold's scheduled jobs), written into the samples
       // file, which is then serialised ONCE: the examiner and the builder get the same text.

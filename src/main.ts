@@ -29,7 +29,7 @@ import { examinerModelsFrom, readerModelsFrom } from "./reader-models.js";
 import { ACTIVE_RUN_RECONNECT_CAP_MS, connectRelay, RECONNECT_BACKOFF_MS, RECONNECT_STABLE_MS, ReconnectingRelay } from "./relay.js";
 import { RunActivity } from "./run-activity.js";
 import { createItemHandler, RelayLoop, rememberReplies } from "./relay-loop.js";
-import { createHarnessOps } from "./runtime/harness-ops.js";
+import { ChannelBook, createHarnessOps } from "./runtime/harness-ops.js";
 import { createRuntimeHandlers } from "./runtime/runtime-handlers.js";
 import { createVersionManager } from "./runtime/versions.js";
 import { createWebhookHandler } from "./webhook.js";
@@ -76,7 +76,8 @@ async function main() {
   // The live app: version processes that ask the harness for everything outside their own logic.
   let orders: OrderFlow | undefined;
   const activity = new RunActivity();
-  const ops = createHarnessOps({ memory, logger, guard, models: models.product, client: (runId, productId) => orders?.appClient(productId, runId ?? undefined) });
+  const channels = new ChannelBook();
+  const ops = createHarnessOps({ memory, logger, guard, channels, models: models.product, client: (runId, productId) => orders?.appClient(productId, runId ?? undefined) });
   const manager = createVersionManager({ ops, logger, memory });
   const handlers = createRuntimeHandlers(manager);
 
@@ -88,6 +89,7 @@ async function main() {
     repos,
     manager,
     builder: claudeCodeBuilder(),
+    channels,
     models,
     conversationsDir: config.conversationsDir,
     holdoutDir,

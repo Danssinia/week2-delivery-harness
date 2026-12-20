@@ -125,11 +125,8 @@ export function chatTool(tools: Tool[]): { tool: string; channelArg: string; tex
   return null;
 }
 
-/** DEFAULT channel for the fallback's hand-off note when the mold names none. */
-export const DEFAULT_HANDOFF_CHANNEL = "support";
-
-/** The channel the mold hands work to: a #name in a decision about hand-offs, else any #name, else the DEFAULT. */
-export function handoffChannel(mold: Pick<Mold, "decisions"> | null | undefined): string {
+/** The channel the mold hands work to: a #name in a decision about hand-offs, else any #name; null when it names none (never invented). */
+export function handoffChannel(mold: Pick<Mold, "decisions"> | null | undefined): string | null {
   const decisions = mold?.decisions ?? [];
   const tagOf = (text: string) => /#([a-z0-9][a-z0-9_-]*)/i.exec(text)?.[1];
   const about = decisions.filter((d) => /hand|person|human|escalat|team/i.test(d.decision));
@@ -137,13 +134,13 @@ export function handoffChannel(mold: Pick<Mold, "decisions"> | null | undefined)
     const tag = tagOf(d.decision);
     if (tag) return tag;
   }
-  return DEFAULT_HANDOFF_CHANNEL;
+  return null;
 }
 
-export function fallbackSource(tools: Tool[], channel: string = DEFAULT_HANDOFF_CHANNEL): string {
+export function fallbackSource(tools: Tool[], channel: string | null = null): string {
   const h = handoffTool(tools);
   const c = chatTool(tools);
-  const chat = c ? { ...c, channel } : null;
+  const chat = c && channel ? { ...c, channel } : null;
   return `// FALLBACK release, written by the harness (not the builder): no build passed the gate in time.
 // Every delivery is handed to a person; no money ever moves. See RELEASES.md and CLAIMS.md.
 // Hand-off: the help desk's person status, or the closest waiting status when it has none, plus a

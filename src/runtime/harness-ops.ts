@@ -34,6 +34,59 @@ export const isMoneyTool = (tool: string) => MONEY_TOOL.test(tool);
  */
 export const FACTORY_TOOLS = new Set(["view", "ask_person", "practice_reset", "mark_build_complete", "report_change_live"]);
 
+/** A team-chat post tool (not an approval request): by name, as in src/release.ts chatTool. */
+export const isChatPostTool = (tool: string) =>
+  /(chat|team|slack|message|notify).*(post|send|message)|(post|send)_?(message|note)/i.test(tool) && !/approv/i.test(tool);
+
+/** A failure that may pass by itself (outage, timeout, rate limit, 5xx): it does not stop the posts. */
+const TRANSIENT = /unavailable|timeout|timed out|busy|rate.?limit|too many|fetch failed|network|econn|socket|\b5\d\d\b|try_again/i;
+export const isTransientFailure = (err: unknown) => {
+  const e = err as { code?: unknown; message?: unknown };
+  return TRANSIENT.test(`${typeof e?.code === "string" ? e.code : ""} ${String(e?.message ?? err)}`);
+};
+
+const channelKey = (name: string) => name.trim().replace(/^#/, "").toLowerCase();
+
+/**
+ * The team-chat channel names a run may post to: only names the clients' people gave in discovery
+ * (the mold) or the world itself showed in a reply (Larkspur attempt 3: 217 posts to an invented #care).
+ */
+export class ChannelBook {
+  private byRun = new Map<string, Set<string>>();
+  private set(runId: string | null) {
+    const k = runId ?? "";
+    if (!this.byRun.has(k)) this.byRun.set(k, new Set());
+    return this.byRun.get(k)!;
+  }
+  add(runId: string | null, names: Iterable<string>) {
+    for (const n of names) if (channelKey(n)) this.set(runId).add(channelKey(n));
+  }
+  has(runId: string | null, name: string) {
+    return this.set(runId).has(channelKey(name));
+  }
+  /** Names in free text (#name) or in a reply's channel fields. */
+  learn(runId: string | null, reply: unknown, depth = 0) {
+    if (depth > 5 || reply === null || reply === undefined) return;
+    if (typeof reply === "string") {
+      for (const m of reply.matchAll(/(?:^|[\s(\[,;:])#([a-z0-9][a-z0-9_-]{1,40})/gi)) this.add(runId, [m[1]!]);
+    } else if (Array.isArray(reply)) for (const x of reply) this.learn(runId, x, depth + 1);
+    else if (isObject(reply))
+      for (const [k, v] of Object.entries(reply)) {
+        if (/^(channel|channel_name|channels|room|rooms)$/i.test(k)) {
+          if (typeof v === "string") this.add(runId, [v]);
+          else if (Array.isArray(v)) for (const x of v) this.add(runId, typeof x === "string" ? [x] : isObject(x) ? [String(x.name ?? x.id ?? "")] : []);
+        }
+        this.learn(runId, v, depth + 1);
+      }
+  }
+}
+
+/** The #names a mold's decisions and summary give. */
+export function moldChannels(mold: { summary?: string; decisions?: Array<{ decision: string }> }): string[] {
+  const text = [mold.summary ?? "", ...(mold.decisions ?? []).map((d) => d.decision)].join("\n");
+  return [...text.matchAll(/(?:^|[\s(\[,;:])#([a-z0-9][a-z0-9_-]{1,40})/gi)].map((m) => m[1]!);
+}
+
 export interface OpScope {
   run_id: string | null;
   product_id: string;
@@ -53,6 +106,11 @@ export interface HarnessOpsOptions {
   client(runId: string | null, productId: string): WorldClient | undefined;
   /** One model call's time limit. DEFAULT 20 s. */
   readTimeoutMs?: number;
+  /**
+   * The channels a post may go to. When given, a team-chat post to a name not in it is skipped (not
+   * invented, not sent); the names come from discovery and from the world's own replies.
+   */
+  channels?: ChannelBook;
 }
 
 export type HarnessOps = (op: RpcOp, args: Record<string, unknown>, scope: OpScope) => Promise<unknown>;
@@ -60,18 +118,40 @@ export type HarnessOps = (op: RpcOp, args: Record<string, unknown>, scope: OpSco
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 export function createHarnessOps(o: HarnessOpsOptions): HarnessOps {
-  const { memory, logger, guard, models, readTimeoutMs = 20_000 } = o;
+  const { memory, logger, guard, models, readTimeoutMs = 20_000, channels } = o;
+  /** Runs whose team chat is closed after a failed post, and runs whose first failure is logged. */
+  const chatClosed = new Set<string>();
+
+  function skipPost(scope: OpScope, tool: string, args: Record<string, unknown>, why: string) {
+    scope.tools?.recordWorldCall({ tool, args, outcome: `skipped: ${why}` });
+    return { ok: false, skipped: why };
+  }
 
   async function worldCall(scope: OpScope, tool: string, args: Record<string, unknown>, key: string | undefined) {
     const client = o.client(scope.run_id, scope.product_id);
     if (!client) throw new ProductCallError("no_world", "no live services for this run and product");
+    const chat = isChatPostTool(tool);
+    const chatKey = runKey(scope.run_id, "chat");
+    if (chat) {
+      // One failed post closes the team chat for the run: the hand-off goes on through the help desk alone.
+      if (chatClosed.has(chatKey)) return skipPost(scope, tool, args, "team chat closed for this run after a failed post");
+      const target = Object.entries(args).find(([k]) => /channel|room/i.test(k))?.[1];
+      if (channels && !(typeof target === "string" && channels.has(scope.run_id, target)))
+        return skipPost(scope, tool, args, `channel ${typeof target === "string" ? `"${target}"` : "(none)"} was not named in discovery or by the world`);
+    }
     const call = async () => {
       try {
         const r = await client.call(tool, args, key ? { idempotencyKey: key } : {});
         scope.tools?.recordWorldCall({ tool, args, outcome: "ok" });
+        channels?.learn(scope.run_id, r);
         return r;
       } catch (err) {
         scope.tools?.recordWorldCall({ tool, args, outcome: `error: ${String((err as Error).message).slice(0, 200)}` });
+        if (chat && !isTransientFailure(err) && !chatClosed.has(chatKey)) {
+          chatClosed.add(chatKey);
+          // The cause, once per run (Larkspur attempt 5: 681 failed posts and no error text kept).
+          logger.event("teamchat_post_first_failure", { run_id: scope.run_id, tool, version: scope.version, ref: scope.ref, args, code: (err as { code?: string }).code ?? null, error: String((err as Error).message).slice(0, 1_000) });
+        }
         throw new ProductCallError("world_error", String((err as Error).message).slice(0, 1_000));
       }
     };
