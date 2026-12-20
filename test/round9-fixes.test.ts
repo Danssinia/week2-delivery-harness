@@ -30,7 +30,7 @@ function setup(o: { failPost?: () => Error | undefined; channels?: ChannelBook }
   const { logger, events } = memoryLogger();
   const ops = createHarnessOps({ memory, logger, guard: createModelGuard({ memory, budgetUsd: 1 }), models: [], client: () => client, channels: o.channels });
   const recorded: Array<{ tool: string; outcome: string }> = [];
-  const scope: OpScope = { run_id: RUN, product_id: "p", ref: "REQ-1", version: "1.0.0", tools: { recordWorldCall: (c) => recorded.push({ tool: c.tool, outcome: c.outcome }) } as never };
+  const scope: OpScope = { run_id: RUN, product_id: "p", ref: "REQ-1", version: "1.0.0", tools: { recordWorldCall: (c: { tool: string; outcome: string }) => recorded.push({ tool: c.tool, outcome: c.outcome }) } as never };
   const world = (tool: string, args: Record<string, unknown> = {}) => ops("world", { tool, args }, scope) as Promise<Record<string, unknown>>;
   return { calls, events, recorded, world };
 }
